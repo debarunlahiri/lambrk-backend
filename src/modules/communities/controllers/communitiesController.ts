@@ -1,0 +1,166 @@
+import { Request, Response } from "express";
+import { apiError } from "../../../utils/apiError";
+import { CommunitiesService } from "../services/communitiesService";
+import { AuthenticatedRequest } from "../../../middleware/authenticate";
+
+const communitiesService = new CommunitiesService();
+
+export const createCommunity = async (
+  req: AuthenticatedRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const userId = req.user?.userId;
+    if (!userId) {
+      res.status(401).json({
+        success: false,
+        error: "Unauthorized",
+      });
+      return;
+    }
+
+    const { name, displayName, description, isPublic = true } = req.body;
+    const iconFile = req.file;
+
+    if (!name || !displayName) {
+      res.status(400).json({
+        success: false,
+        error: "Name and display name are required",
+      });
+      return;
+    }
+
+    if (!/^[a-z0-9_-]+$/.test(name)) {
+      res.status(400).json({
+        success: false,
+        error:
+          "Name must contain only lowercase letters, numbers, underscores, and hyphens",
+      });
+      return;
+    }
+
+    const result = await communitiesService.createCommunity({
+      creatorId: userId,
+      name,
+      displayName,
+      description: description || null,
+      iconFile,
+      isPublic,
+    });
+
+    res.status(201).json({
+      success: true,
+      message: "Community created successfully",
+      data: { community: result },
+    });
+  } catch (error: any) {
+    res.status(apiError(error, 500, "Failed to create community").status).json({
+      success: false,
+      error: apiError(error, 500, "Failed to create community").message,
+    });
+  }
+};
+
+export const getCommunityByName = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const { name } = req.params;
+
+    const community = await communitiesService.getCommunityByName(name);
+
+    if (!community) {
+      res.status(404).json({
+        success: false,
+        error: "Community not found",
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      data: { community },
+    });
+  } catch (error: any) {
+    res.status(apiError(error, 500, "Failed to get community").status).json({
+      success: false,
+      error: apiError(error, 500, "Failed to get community").message,
+    });
+  }
+};
+
+export const listCommunities = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const { search, sort = "popular", cursor, limit = "25" } = req.query;
+
+    const limitNum = Math.min(parseInt(limit as string), 100);
+
+    const result = await communitiesService.listCommunities({
+      search: search as string,
+      sort: sort as string,
+      cursor: cursor as string,
+      limit: limitNum,
+    });
+
+    res.status(200).json({
+      success: true,
+      data: result,
+    });
+  } catch (error: any) {
+    res.status(apiError(error, 500, "Failed to list communities").status).json({
+      success: false,
+      error: apiError(error, 500, "Failed to list communities").message,
+    });
+  }
+};
+
+export const banUserFromCommunity = async (
+  req: AuthenticatedRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const { id: communityId } = req.params;
+    const userId = req.user?.userId;
+    const { userId: targetUserId, reason } = req.body;
+
+    if (!userId) {
+      res.status(401).json({
+        success: false,
+        error: "Unauthorized",
+      });
+      return;
+    }
+
+    if (!targetUserId || !reason) {
+      res.status(400).json({
+        success: false,
+        error: "Target user ID and reason are required",
+      });
+      return;
+    }
+
+    await communitiesService.banUserFromCommunity(
+      communityId,
+      userId,
+      targetUserId,
+      reason,
+    );
+
+    res.status(200).json({
+      success: true,
+      message: "User banned from community successfully",
+    });
+  } catch (error: any) {
+    res
+      .status(apiError(error, 500, "Failed to ban user from community").status)
+      .json({
+        success: false,
+        error: apiError(error, 500, "Failed to ban user from community")
+          .message,
+      });
+  }
+};

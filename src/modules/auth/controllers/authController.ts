@@ -1,0 +1,308 @@
+import { Request, Response } from "express";
+import { apiError } from "../../../utils/apiError";
+import { AuthService } from "../services/authService";
+
+const authService = new AuthService();
+
+export const createAnonymousAccount = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const { customUsername, displayName, bio } = req.body;
+    const result = await authService.createAnonymousAccount(customUsername, {
+      displayName,
+      bio,
+    });
+
+    res.status(201).json({
+      success: true,
+      message:
+        "Anonymous account created successfully. SAVE YOUR RECOVERY TOKEN - it will only be shown once!",
+      data: result,
+    });
+  } catch (error: any) {
+    res.status(apiError(error, 500, "Failed to create account").status).json({
+      success: false,
+      error: apiError(error, 500, "Failed to create account").message,
+    });
+  }
+};
+
+export const login = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { username, password, rememberMe } = req.body;
+
+    if (!username || !password) {
+      res.status(400).json({
+        success: false,
+        error: "Username and password are required",
+      });
+      return;
+    }
+
+    const result = await authService.login(username, password, rememberMe);
+
+    res.status(200).json({
+      success: true,
+      message: "Login successful",
+      data: result,
+    });
+  } catch (error: any) {
+    res.status(apiError(error, 401, "Login failed").status).json({
+      success: false,
+      error: apiError(error, 401, "Login failed").message,
+    });
+  }
+};
+
+export const logout = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = (req as any).user?.userId;
+    const { refreshToken } = req.body;
+
+    if (refreshToken) {
+      await authService.logout(refreshToken);
+    }
+
+    res.status(200).json({
+      success: true,
+      message: "Logout successful",
+    });
+  } catch (error: any) {
+    res.status(apiError(error, 500, "Logout failed").status).json({
+      success: false,
+      error: apiError(error, 500, "Logout failed").message,
+    });
+  }
+};
+
+export const recoverAccount = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const { username, recoveryToken, newPassword } = req.body;
+
+    if (!username || !recoveryToken || !newPassword) {
+      res.status(400).json({
+        success: false,
+        error: "Username, recovery token, and new password are required",
+      });
+      return;
+    }
+
+    if (newPassword.length < 8) {
+      res.status(400).json({
+        success: false,
+        error: "Password must be at least 8 characters long",
+      });
+      return;
+    }
+
+    const result = await authService.recoverAccount(
+      username,
+      recoveryToken,
+      newPassword,
+    );
+
+    res.status(200).json({
+      success: true,
+      message:
+        "Account recovered successfully. Recovery token has been invalidated.",
+      data: result,
+    });
+  } catch (error: any) {
+    res.status(apiError(error, 400, "Account recovery failed").status).json({
+      success: false,
+      error: apiError(error, 400, "Account recovery failed").message,
+    });
+  }
+};
+
+export const regenerateRecoveryToken = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const userId = (req as any).user?.userId;
+
+    if (!userId) {
+      res.status(401).json({
+        success: false,
+        error: "Unauthorized",
+      });
+      return;
+    }
+
+    const result = await authService.regenerateRecoveryToken(userId);
+
+    res.status(200).json({
+      success: true,
+      message:
+        "New recovery token generated. SAVE IT - it will only be shown once!",
+      data: result,
+    });
+  } catch (error: any) {
+    res
+      .status(
+        apiError(error, 500, "Failed to regenerate recovery token").status,
+      )
+      .json({
+        success: false,
+        error: apiError(error, 500, "Failed to regenerate recovery token")
+          .message,
+      });
+  }
+};
+
+export const changePassword = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const userId = (req as any).user?.userId;
+    const { currentPassword, newPassword } = req.body;
+
+    if (!userId) {
+      res.status(401).json({
+        success: false,
+        error: "Unauthorized",
+      });
+      return;
+    }
+
+    if (!currentPassword || !newPassword) {
+      res.status(400).json({
+        success: false,
+        error: "Current password and new password are required",
+      });
+      return;
+    }
+
+    if (newPassword.length < 8) {
+      res.status(400).json({
+        success: false,
+        error: "New password must be at least 8 characters long",
+      });
+      return;
+    }
+
+    await authService.changePassword(userId, currentPassword, newPassword);
+
+    res.status(200).json({
+      success: true,
+      message: "Password changed successfully",
+    });
+  } catch (error: any) {
+    res.status(apiError(error, 400, "Failed to change password").status).json({
+      success: false,
+      error: apiError(error, 400, "Failed to change password").message,
+    });
+  }
+};
+
+export const getProfile = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const userId = (req as any).user?.userId;
+
+    if (!userId) {
+      res.status(401).json({
+        success: false,
+        error: "Unauthorized",
+      });
+      return;
+    }
+
+    const user = await authService.getProfile(userId);
+
+    res.status(200).json({
+      success: true,
+      data: { user },
+    });
+  } catch (error: any) {
+    res.status(apiError(error, 500, "Failed to get profile").status).json({
+      success: false,
+      error: apiError(error, 500, "Failed to get profile").message,
+    });
+  }
+};
+
+export const refreshToken = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const { refreshToken } = req.body;
+
+    if (!refreshToken) {
+      res.status(400).json({
+        success: false,
+        error: "Refresh token is required",
+      });
+      return;
+    }
+
+    const result = await authService.refreshAccessToken(refreshToken);
+
+    res.status(200).json({
+      success: true,
+      data: result,
+    });
+  } catch (error: any) {
+    res.status(apiError(error, 401, "Failed to refresh token").status).json({
+      success: false,
+      error: apiError(error, 401, "Failed to refresh token").message,
+    });
+  }
+};
+
+export const googleSignIn = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const { idToken } = req.body;
+    if (!idToken || typeof idToken !== "string") {
+      res.status(400).json({ success: false, error: "idToken is required" });
+      return;
+    }
+    const result = await authService.signInWithGoogle(idToken);
+    res.status(result.isNewUser ? 201 : 200).json({
+      success: true,
+      message: result.isNewUser
+        ? "Account created with Google"
+        : "Login successful",
+      data: result,
+    });
+  } catch (error: any) {
+    res
+      .status(apiError(error, 401, "Google sign-in failed").status)
+      .json({
+        success: false,
+        error: apiError(error, 401, "Google sign-in failed").message,
+      });
+  }
+};
+
+export const checkUsername = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const data = await authService.checkUsername(
+      String(req.query.username ?? ""),
+    );
+    res.json({ success: true, data });
+  } catch (error: any) {
+    res
+      .status(apiError(error, 500, "Could not check that username").status)
+      .json({
+        success: false,
+        error: apiError(error, 500, "Could not check that username").message,
+      });
+  }
+};

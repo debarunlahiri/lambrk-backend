@@ -24,7 +24,7 @@ const runAllMigrations = async () => {
       console.log(`Running: ${file}...`);
       const migrationFile = readFileSync(migrationPath, 'utf-8');
       await pool.query(migrationFile);
-      console.log(`✓ ${file} completed\n`);
+      console.log(`[OK] ${file} completed\n`);
     }
 
     console.log('All migrations completed successfully!');

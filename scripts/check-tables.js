@@ -10,10 +10,10 @@ const DB_PASSWORD = process.env.POSTGRES_PASSWORD || '';
 const DB_NAME = process.env.POSTGRES_DB || 'lambrk';
 
 console.log('Database Configuration:');
-console.log(`  Host: ${DB_HOST}`);
-console.log(`  Port: ${DB_PORT}`);
-console.log(`  User: ${DB_USER}`);
-console.log(`  Database: ${DB_NAME}`);
+console.log(`Host: ${DB_HOST}`);
+console.log(`Port: ${DB_PORT}`);
+console.log(`User: ${DB_USER}`);
+console.log(`Database: ${DB_NAME}`);
 console.log('');
 
 const pool = new Pool({
@@ -36,11 +36,11 @@ async function checkTables() {
     );
 
     if (dbCheck.rows.length === 0) {
-      console.log(`❌ Database '${DB_NAME}' does not exist!`);
+      console.log(`[ERROR] Database '${DB_NAME}' does not exist!`);
       process.exit(1);
     }
 
-    console.log(`✓ Database '${DB_NAME}' exists\n`);
+    console.log(`[OK] Database '${DB_NAME}' exists\n`);
 
     // List all tables
     const tablesResult = await pool.query(`
@@ -53,7 +53,7 @@ async function checkTables() {
     `);
 
     if (tablesResult.rows.length === 0) {
-      console.log('❌ No tables found in the database!');
+      console.log('[ERROR] No tables found in the database!');
       console.log('\nRunning migrations...\n');
       process.exit(1);
     }
@@ -69,9 +69,9 @@ async function checkTables() {
     const missingTables = requiredTables.filter(table => !existingTables.includes(table));
 
     if (missingTables.length > 0) {
-      console.log(`\n⚠️  Missing required tables: ${missingTables.join(', ')}`);
+      console.log(`\n[WARN] Missing required tables: ${missingTables.join(', ')}`);
     } else {
-      console.log('\n✓ All required tables exist!');
+      console.log('\n[OK] All required tables exist!');
     }
 
     // Show table details
@@ -94,12 +94,12 @@ async function checkTables() {
         columnsResult.rows.forEach(col => {
           const nullable = col.is_nullable === 'YES' ? 'NULL' : 'NOT NULL';
           const defaultVal = col.column_default ? ` DEFAULT ${col.column_default}` : '';
-          console.log(`  - ${col.column_name}: ${col.data_type} ${nullable}${defaultVal}`);
+          console.log(`- ${col.column_name}: ${col.data_type} ${nullable}${defaultVal}`);
         });
 
         // Get row count
         const countResult = await pool.query(`SELECT COUNT(*) as count FROM ${table}`);
-        console.log(`  Rows: ${countResult.rows[0].count}\n`);
+        console.log(`Rows: ${countResult.rows[0].count}\n`);
       }
     }
 

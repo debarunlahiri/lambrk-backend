@@ -39,12 +39,12 @@ async function checkLambrkDatabase() {
     );
 
     if (dbCheck.rows.length === 0) {
-      console.log(`❌ Database '${DB_NAME}' does not exist!`);
+      console.log(`[ERROR] Database '${DB_NAME}' does not exist!`);
       console.log(`\nCreating database '${DB_NAME}'...`);
       await adminPool.query(`CREATE DATABASE ${DB_NAME};`);
-      console.log(`✓ Database '${DB_NAME}' created!\n`);
+      console.log(`[OK] Database '${DB_NAME}' created!\n`);
     } else {
-      console.log(`✓ Database '${DB_NAME}' exists\n`);
+      console.log(`[OK] Database '${DB_NAME}' exists\n`);
     }
 
     await adminPool.end();
@@ -60,7 +60,7 @@ async function checkLambrkDatabase() {
     `);
 
     if (tablesResult.rows.length === 0) {
-      console.log('❌ No tables found in the lambrk database!');
+      console.log('[ERROR] No tables found in the lambrk database!');
       console.log('\nTables need to be created. Run: npm run migrate\n');
       process.exit(1);
     }
@@ -76,10 +76,10 @@ async function checkLambrkDatabase() {
     const missingTables = requiredTables.filter(table => !existingTables.includes(table));
 
     if (missingTables.length > 0) {
-      console.log(`\n⚠️  Missing required tables: ${missingTables.join(', ')}`);
+      console.log(`\n[WARN] Missing required tables: ${missingTables.join(', ')}`);
       console.log('Run: npm run migrate\n');
     } else {
-      console.log('\n✓ All required tables exist!\n');
+      console.log('\n[OK] All required tables exist!\n');
     }
 
     // Show table details
@@ -102,12 +102,12 @@ async function checkLambrkDatabase() {
         columnsResult.rows.forEach(col => {
           const nullable = col.is_nullable === 'YES' ? 'NULL' : 'NOT NULL';
           const defaultVal = col.column_default ? ` DEFAULT ${col.column_default}` : '';
-          console.log(`  - ${col.column_name}: ${col.data_type} ${nullable}${defaultVal}`);
+          console.log(`- ${col.column_name}: ${col.data_type} ${nullable}${defaultVal}`);
         });
 
         // Get row count
         const countResult = await pool.query(`SELECT COUNT(*) as count FROM ${table}`);
-        console.log(`  Rows: ${countResult.rows[0].count}\n`);
+        console.log(`Rows: ${countResult.rows[0].count}\n`);
       }
     }
 
@@ -120,9 +120,9 @@ async function checkLambrkDatabase() {
     await pool.end();
     process.exit(0);
   } catch (error) {
-    console.error('\n❌ Error:', error.message);
+    console.error('\n[ERROR] Error:', error.message);
     if (error.message.includes('does not exist')) {
-      console.log('\n💡 Tip: Make sure the database exists. Run migrations first.');
+      console.log('\nTip: Make sure the database exists. Run migrations first.');
     }
     await pool.end().catch(() => {});
     process.exit(1);

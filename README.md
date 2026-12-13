@@ -1,18 +1,15 @@
-# Lambrk Backend - Video Streaming Platform
+# Lambrk Backend - Privacy-First Image/GIF Social Network
 
-A modern microservices-based backend for Lambrk video streaming platform built with TypeScript, Express, and PostgreSQL.
+> **Architecture (v3):** one Node process and one PostgreSQL database (`lambrk`). Code lives in `src/modules/{auth,posts,communities,interactions,media,admin}`; same URLs and port (4400) as before. Run `./run.sh` (dev) or `./run.sh --prod`; see [docs/LIGHTSAIL.md](docs/LIGHTSAIL.md) for the 512 MB Lightsail setup.
+
+
+A modern microservices-based backend for Lambrk - a privacy-first, Reddit-like social network focused exclusively on image/GIF posts with anonymous authentication.
 
 ## 📚 Documentation
 
-- **[Quick Start Guide](./QUICK_START.md)** - Get up and running in 5 minutes
-- **[API Documentation](./docs/README.md)** - Complete API reference organized by service
-  - [Auth Service](./docs/auth-service.md)
-  - [Video Service](./docs/video-service.md)
-  - [Bitz Service](./docs/bitz-service.md)
-  - [Posts Service](./docs/posts-service.md)
-  - [Interaction Service](./docs/interaction-service.md)
-- **[Architecture & Setup](./UPDATE_SUMMARY.md)** - Detailed architecture and deployment guide
-- **[Consolidated API Reference](./API_DOCUMENTATION.md)** - Single-file documentation
+- **[Quick Start Guide](./QUICK_SETUP_GUIDE.md)** - Get up and running in 5 minutes
+- **[API Documentation](./LAMBRK_API_DOCUMENTATION.md)** - Complete API reference with all endpoints
+- **[Implementation Status](./IMPLEMENTATION_STATUS.md)** - Current development progress and next steps
 
 ## Table of Contents
 
@@ -31,35 +28,42 @@ A modern microservices-based backend for Lambrk video streaming platform built w
 
 The project follows a microservices architecture with 6 specialized services:
 
-- **API Gateway** (Port 4400): Routes requests and provides rate limiting
-- **Auth Service** (Port 4401): Authentication, user management, OAuth
-- **Video Service** (Port 4402): Full-length videos with quality management
-- **Bitz Service** (Port 4403): Short vertical videos (TikTok/Reels style)
-- **Posts Service** (Port 4404): Social media posts with images
-- **Interaction Service** (Port 4405): Likes, comments, playlists, subscriptions, downloads, trending
+- **API Gateway** (Port 4400): Request routing and rate limiting
+- **Auth Service** (Port 4401): Anonymous authentication with recovery tokens
+- **Posts Service** (Port 4402): Image/GIF posts with feed algorithms
+- **Communities Service** (Port 4403): Community management and moderation
+- **Interactions Service** (Port 4404): Votes, comments, saves, notifications, reports
+- **Media Service** (Port 4405): Image upload and optimization
 - **Shared Package**: Common utilities and middleware
-- **PostgreSQL Database**: Shared database with materialized views
+- **PostgreSQL Database**: Shared database with Prisma ORM
 
 ## Features
 
+### Privacy-First Authentication
+- **Anonymous Accounts**: No email/phone required, auto-generated credentials
+- **Recovery Tokens**: 64-char hex tokens shown only once with QR codes
+- **JWT Tokens**: Access (7d) + Refresh (30d) with secure cookies
+- **Password Recovery**: Single-use recovery tokens with automatic regeneration
+
 ### Content Types
-- **Videos**: Full-length videos with multiple quality support (4K, 2K, HD, 720p, 480p, 360p)
-- **Bitz**: Short vertical videos for mobile (TikTok/Reels style)
-- **Posts**: Social media posts with text and images
+- **Images**: High-quality image posts with automatic optimization
+- **GIFs**: Animated GIF support with thumbnail generation
+- **Captions**: Optional text captions (max 500 characters)
+- **Alt Text**: Required accessibility descriptions for all images
 
 ### User Interactions
-- **Universal Likes/Dislikes**: Toggle-based system for all content types
-- **Nested Comments**: Comments with replies on all content
-- **Playlists**: Custom playlists + auto Watch Later
-- **Subscriptions**: Channel subscriptions with subscriber counts
-- **Downloads**: Download tracking and management
-- **Trending**: Algorithmic trending content
+- **Toggle Voting**: Upvote/downvote system for posts and comments
+- **Threaded Comments**: Nested comments with image replies
+- **Save Posts**: Personal collection of saved content
+- **Notifications**: Reply notifications and mentions
+- **Reports**: Content reporting for illegal material
+- **Communities**: User-created communities with moderation tools
 
-### Authentication
-- Email/password authentication
-- Google OAuth integration
-- Firebase authentication support
-- JWT with access and refresh tokens
+### Feed Algorithms
+- **Hot Feed**: `(upvotes - downvotes) / ((age_hours + 2) ^ 1.5)`
+- **New Feed**: Chronological post ordering
+- **Trending**: Time-based trending with engagement weighting
+- **Community Feeds**: Filtered content by community
 
 ### Technical Features
 - Microservices architecture for scalability
@@ -72,34 +76,37 @@ The project follows a microservices architecture with 6 specialized services:
 ## Services
 
 1. **API Gateway** (Port 4400) - Request routing and rate limiting
-2. **Auth Service** (Port 4401) - User authentication and management
-3. **Video Service** (Port 4402) - Full-length video operations
-4. **Bitz Service** (Port 4403) - Short vertical videos
-5. **Posts Service** (Port 4404) - Social media posts
-6. **Interaction Service** (Port 4405) - All user interactions
+2. **Auth Service** (Port 4401) - Anonymous authentication with recovery tokens
+3. **Posts Service** (Port 4402) - Image/GIF posts and feed algorithms
+4. **Communities Service** (Port 4403) - Community management and moderation
+5. **Interactions Service** (Port 4404) - Votes, comments, saves, notifications
+6. **Media Service** (Port 4405) - Image upload and optimization
 
 ## Prerequisites
 
-- Node.js 18+ and npm
+- Node.js 20+ and npm
 - PostgreSQL 15+
 - Docker and Docker Compose (recommended)
-- Google OAuth credentials (optional, for Google login)
-- Firebase credentials (optional, for mobile auth)
 
 ## Quick Setup
 
-For detailed setup instructions, see [QUICK_START.md](./QUICK_START.md).
+For detailed setup instructions, see [QUICK_SETUP_GUIDE.md](./QUICK_SETUP_GUIDE.md).
 
 ```bash
-# 1. Start all services with Docker
-docker-compose up -d
+# 1. Install all dependencies
+npm run install:all
 
-# 2. Run migrations
-docker cp migrations/003_create_comprehensive_platform_schema.sql lambrk-postgres:/tmp/
-docker exec -it lambrk-postgres psql -U lambrk_user -d lambrk -f /tmp/003_create_comprehensive_platform_schema.sql
+# 2. Generate Prisma client and run migrations
+npx prisma generate
+npm run migrate:dev
 
-# 3. Access API Gateway
-curl http://localhost:4400/health
+# 3. Start all services
+npm run dev:all
+
+# 4. Test anonymous account creation
+curl -X POST http://localhost:4400/api/auth/signup \
+  -H "Content-Type: application/json" \
+  -d '{}'
 ```
 
 ## Detailed Setup

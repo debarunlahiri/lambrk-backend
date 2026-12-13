@@ -20,3 +20,6 @@ coverage/
 *.swo
 *~
 
+/admin-uploads/
+/chat-uploads/
+/uploads/

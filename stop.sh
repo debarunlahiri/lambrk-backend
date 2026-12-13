@@ -26,20 +26,48 @@ kill_process_on_port() {
     
     if [ -n "$pid" ]; then
         echo -e "${YELLOW}Stopping $service_name on port $port (PID: $pid)...${NC}"
-        kill -TERM $pid 2>/dev/null || kill -KILL $pid 2>/dev/null
+        kill -TERM $pid 2>/dev/null || true
         
         # Wait for process to terminate
         local count=0
-        while kill -0 $pid 2>/dev/null && [ $count -lt 10 ]; do
+        while kill -0 $pid 2>/dev/null && [ $count -lt 12 ]; do
             sleep 0.5
             count=$((count + 1))
         done
         
         if kill -0 $pid 2>/dev/null; then
-            echo -e "${RED}✗ Failed to stop $service_name${NC}"
+            # Still shutting down gracefully (open connections): force it.
+            echo -e "${YELLOW}$service_name did not exit in time, forcing it to stop...${NC}"
+            kill -KILL $pid 2>/dev/null || true
+            sleep 0.5
+
+            # The dev runner (ts-node-dev / npm) of THIS project may be restarting it: stop its parents too.
+            local parent=$(ps -o ppid= -p $pid 2>/dev/null | tr -d ' ')
+            while [ -n "$parent" ] && [ "$parent" -gt 1 ] 2>/dev/null; do
+                if ps -o command= -p $parent 2>/dev/null | grep -q "lambrk-backend\|ts-node-dev\|npm run dev"; then
+                    kill -TERM $parent 2>/dev/null || true
+                    sleep 0.5
+                    kill -KILL $parent 2>/dev/null || true
+                fi
+                parent=$(ps -o ppid= -p $parent 2>/dev/null | tr -d ' ')
+            done
+            sleep 0.5
+        fi
+
+        # A finished process waiting to be cleaned up (zombie) no longer holds the port.
+        if kill -0 $pid 2>/dev/null && ps -o stat= -p $pid 2>/dev/null | grep -q '^Z'; then
+            echo -e "${GREEN}[OK] $service_name stopped (process is dead, waiting to be cleaned up)${NC}"
+            return 0
+        elif ! lsof -ti:$port >/dev/null 2>&1; then
+            echo -e "${YELLOW}(port $port is free)${NC}"
+            return 0
+        fi
+
+        if kill -0 $pid 2>/dev/null; then
+            echo -e "${RED}[ERROR] Failed to stop $service_name${NC}"
             return 1
         else
-            echo -e "${GREEN}✓ $service_name stopped${NC}"
+            echo -e "${GREEN}[OK] $service_name stopped${NC}"
             return 0
         fi
     else
@@ -59,7 +87,7 @@ kill_processes_by_name() {
     if [ -n "$pids" ]; then
         echo -e "${YELLOW}Stopping $service_name processes...${NC}"
         for pid in $pids; do
-            echo -e "${YELLOW}  Killing process $pid...${NC}"
+            echo -e "${YELLOW}[WARN]  Killing process $pid...${NC}"
             kill -TERM $pid 2>/dev/null || kill -KILL $pid 2>/dev/null
         done
         
@@ -75,7 +103,7 @@ kill_processes_by_name() {
             done
         fi
         
-        echo -e "${GREEN}✓ $service_name stopped${NC}"
+        echo -e "${GREEN}[OK] $service_name stopped${NC}"
         return 0
     else
         echo -e "${YELLOW}$service_name is not running${NC}"
@@ -88,20 +116,11 @@ stop_all_services() {
     echo -e "${YELLOW}Stopping all Lambrk services...${NC}"
     echo ""
     
-    # Stop services by port (more reliable)
-    kill_process_on_port 4400 "API Gateway"
-    kill_process_on_port 4401 "Auth Service"
-    kill_process_on_port 4402 "Video Service"
-    
+    kill_process_on_port 4400 "Lambrk API"
+
     echo ""
-    
-    # Also try to kill by process name patterns (backup method)
-    echo -e "${YELLOW}Checking for any remaining processes...${NC}"
-    kill_processes_by_name "ts-node-dev.*auth-service" "Auth Service (ts-node-dev)"
-    kill_processes_by_name "ts-node-dev.*video-service" "Video Service (ts-node-dev)"
-    kill_processes_by_name "ts-node-dev.*gateway" "Gateway (ts-node-dev)"
-    kill_processes_by_name "concurrently.*dev:all" "Concurrently"
-    
+
+    # Stopped by port only: name patterns could also match other projects' node processes.
     echo ""
     echo -e "${GREEN}========================================${NC}"
     echo -e "${GREEN}All services stopped${NC}"
@@ -118,7 +137,7 @@ stop_docker_containers() {
         if [ -n "$containers" ]; then
             echo -e "${YELLOW}Stopping Docker containers...${NC}"
             docker stop $(docker ps -q --filter "name=lambrk") 2>/dev/null || true
-            echo -e "${GREEN}✓ Docker containers stopped${NC}"
+            echo -e "${GREEN}[OK] Docker containers stopped${NC}"
         else
             echo -e "${YELLOW}No Docker containers running${NC}"
         fi

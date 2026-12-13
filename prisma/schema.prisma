@@ -1,0 +1,479 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id              String    @id @default(uuid())
+  username        String    @unique
+  displayName     String?   @map("display_name")
+  bio             String?
+  location        String?
+  website         String?
+  avatarUrl       String?   @map("avatar_url")
+  coverUrl        String?   @map("cover_url")
+  password        String
+  firebaseUid     String?   @unique @map("firebase_uid")
+  email           String?
+  recoveryToken   String?   @unique @map("recovery_token")
+  recoveryTokenHash String? @map("recovery_token_hash")
+  karma           Int       @default(0)
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+  isBanned        Boolean   @default(false) @map("is_banned")
+  banReason       String?   @map("ban_reason")
+
+  posts           Post[]
+  comments        Comment[]
+  votes           Vote[]
+  commentVotes    CommentVote[]
+  communities     Community[]
+  savedPosts      SavedPost[]
+  reports         Report[]
+  notifications   Notification[]
+  communityBans   CommunityBan[]
+  followers       Follow[]  @relation("FollowedUser")
+  following       Follow[]  @relation("Follower")
+  stories     Story[]
+  storyViews  StoryView[]
+  reelViews     ReelView[]
+  conversations ConversationMember[]
+  messages      Message[]
+
+  @@map("users")
+}
+
+model Community {
+  id          String    @id @default(uuid())
+  name        String    @unique
+  displayName String    @map("display_name")
+  description String?
+  iconUrl     String?   @map("icon_url")
+  isPublic    Boolean   @default(true) @map("is_public")
+  creatorId   String    @map("creator_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  creator     User      @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+  posts       Post[]
+  bans        CommunityBan[]
+
+  @@index([name])
+  @@index([creatorId])
+  @@map("communities")
+}
+
+model Post {
+  id            String    @id @default(uuid())
+  /// Image/GIF file, or the cover frame of a video post.
+  imageUrl      String?   @map("image_url")
+  videoUrl      String?   @map("video_url")
+  /// IMAGE | GIF | VIDEO
+  mediaType     String    @default("IMAGE") @map("media_type")
+  /// Vertical short video shown in the LoopMix tab.
+  isLoopMix     Boolean   @default(false) @map("is_loopmix")
+  durationMs    Int?      @map("duration_ms")
+  thumbnailUrl  String?   @map("thumbnail_url")
+  caption       String?
+  altText       String    @map("alt_text")
+  isGif         Boolean   @default(false) @map("is_gif")
+  fileSize      Int       @map("file_size")
+  width         Int?
+  height        Int?
+  userId        String    @map("user_id")
+  communityId   String?   @map("community_id") // null = posted to the user's profile only
+  upvotes       Int       @default(0)
+  downvotes     Int       @default(0)
+  netScore      Int       @default(0) @map("net_score")
+  commentCount  Int       @default(0) @map("comment_count")
+  hotScore      Float     @default(0) @map("hot_score")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+  isDeleted     Boolean   @default(false) @map("is_deleted")
+  deletedAt     DateTime? @map("deleted_at")
+
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  community     Community? @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  comments      Comment[]
+  votes         Vote[]
+  savedBy       SavedPost[]
+  reports       Report[]
+  /// The second and later files of a post; the first one is in the columns above.
+  extraMedia    PostMedia[]
+  reelViews     ReelView[]
+
+  @@index([communityId, createdAt])
+  @@index([userId, createdAt])
+  @@index([mediaType, createdAt])
+  @@index([isLoopMix, createdAt])
+  @@index([hotScore])
+  @@index([netScore])
+  @@index([createdAt])
+  @@map("posts")
+}
+
+model Comment {
+  id            String    @id @default(uuid())
+  content       String
+  imageUrl      String?   @map("image_url")
+  userId        String    @map("user_id")
+  postId        String    @map("post_id")
+  parentId      String?   @map("parent_id")
+  upvotes       Int       @default(0)
+  downvotes     Int       @default(0)
+  netScore      Int       @default(0) @map("net_score")
+  depth         Int       @default(0)
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+  isDeleted     Boolean   @default(false) @map("is_deleted")
+  deletedAt     DateTime? @map("deleted_at")
+
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post          Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+  parent        Comment?  @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies       Comment[] @relation("CommentReplies")
+  votes         CommentVote[]
+
+  @@index([postId, createdAt])
+  @@index([userId])
+  @@index([parentId])
+  @@map("comments")
+}
+
+model Vote {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  postId    String   @map("post_id")
+  voteType  Int      @map("vote_type")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
+  @@index([postId])
+  @@map("votes")
+}
+
+model CommentVote {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  commentId String   @map("comment_id")
+  voteType  Int      @map("vote_type")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  comment   Comment  @relation(fields: [commentId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, commentId])
+  @@index([commentId])
+  @@map("comment_votes")
+}
+
+model SavedPost {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  postId    String   @map("post_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
+  @@index([userId, createdAt])
+  @@map("saved_posts")
+}
+
+model Report {
+  id          String   @id @default(uuid())
+  postId      String   @map("post_id")
+  reporterId  String   @map("reporter_id")
+  reason      String
+  description String?
+  status      String   @default("pending")
+  createdAt   DateTime @default(now()) @map("created_at")
+  reviewedAt  DateTime? @map("reviewed_at")
+
+  post        Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  reporter    User     @relation(fields: [reporterId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([postId])
+  @@map("reports")
+}
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  type      String
+  content   String
+  postId    String?  @map("post_id")
+  commentId String?  @map("comment_id")
+  /// Who did it, for opening their profile.
+  actorUsername  String? @map("actor_username")
+  conversationId String? @map("conversation_id")
+  isRead    Boolean  @default(false) @map("is_read")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+  @@map("notifications")
+}
+
+model CommunityBan {
+  id          String   @id @default(uuid())
+  communityId String   @map("community_id")
+  userId      String   @map("user_id")
+  reason      String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  community   Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([communityId, userId])
+  @@index([userId])
+  @@map("community_bans")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String   @map("user_id")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@index([token])
+  @@map("refresh_tokens")
+}
+
+model Admin {
+  id           String      @id @default(uuid()) @db.Uuid
+  email        String      @unique @db.VarChar(255)
+  passwordHash String      @map("password_hash") @db.VarChar(255)
+  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  files        AdminFile[]
+
+  @@map("admins")
+}
+
+model AdminFile {
+  id           String   @id @default(uuid()) @db.Uuid
+  originalName String   @map("original_name") @db.VarChar(512)
+  storedName   String   @unique @map("stored_name") @db.VarChar(255)
+  mimeType     String   @map("mime_type") @db.VarChar(255)
+  size         BigInt
+  description  String?
+  uploadedBy   String   @map("uploaded_by") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  admin        Admin    @relation(fields: [uploadedBy], references: [id], onDelete: Cascade)
+
+  @@index([createdAt(sort: Desc)])
+  @@map("admin_files")
+}
+
+model Follow {
+  id          String   @id @default(uuid())
+  followerId  String   @map("follower_id")
+  followingId String   @map("following_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  follower    User     @relation("Follower", fields: [followerId], references: [id], onDelete: Cascade)
+  following   User     @relation("FollowedUser", fields: [followingId], references: [id], onDelete: Cascade)
+
+  @@unique([followerId, followingId])
+  @@index([followingId, createdAt])
+  @@index([followerId, createdAt])
+  @@map("follows")
+}
+
+/// Photo or video that disappears after 24 hours.
+model Story {
+  id         String   @id @default(uuid())
+  userId     String   @map("user_id")
+  mediaUrl   String   @map("media_url")
+  mediaType  String   @map("media_type") // IMAGE | VIDEO
+  caption    String?
+  durationMs Int?     @map("duration_ms")
+  createdAt  DateTime @default(now()) @map("created_at")
+  expiresAt  DateTime @map("expires_at")
+
+  user  User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  views StoryView[]
+
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
+  @@map("stories")
+}
+
+model StoryView {
+  id        String   @id @default(uuid())
+  storyId   String   @map("story_id")
+  viewerId  String   @map("viewer_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  story  Story @relation(fields: [storyId], references: [id], onDelete: Cascade)
+  viewer User  @relation(fields: [viewerId], references: [id], onDelete: Cascade)
+
+  @@unique([storyId, viewerId])
+  @@index([viewerId])
+  @@map("story_views")
+}
+
+/// A one-to-one chat or a group chat.
+model Conversation {
+  id            String   @id @default(uuid())
+  isGroup       Boolean  @default(false) @map("is_group")
+  title         String?
+  /// The two user ids of a one-to-one chat, sorted, so a pair only ever has one. Null for groups.
+  directKey     String?  @unique @map("direct_key")
+  createdById   String   @map("created_by_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+  lastMessageAt DateTime @default(now()) @map("last_message_at")
+
+  members  ConversationMember[]
+  messages Message[]
+
+  @@index([lastMessageAt])
+  @@map("conversations")
+}
+
+model ConversationMember {
+  id             String   @id @default(uuid())
+  conversationId String   @map("conversation_id")
+  userId         String   @map("user_id")
+  lastReadAt     DateTime @default(now()) @map("last_read_at")
+  /// Muted chats don't count towards the unread badge.
+  mutedAt        DateTime? @map("muted_at")
+  /// History before this is hidden for this member.
+  clearedAt      DateTime? @map("cleared_at")
+  joinedAt       DateTime @default(now()) @map("joined_at")
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([userId])
+  @@map("conversation_members")
+}
+
+model Message {
+  id             String   @id @default(uuid())
+  conversationId String   @map("conversation_id")
+  senderId       String   @map("sender_id")
+  content        String
+  /// TEXT | IMAGE | GIF | VIDEO | FILE | LOCATION | LIVE_LOCATION
+  type           String   @default("TEXT")
+  /// Attachment file name inside CHAT_UPLOAD_DIR.
+  filePath       String?  @map("file_path")
+  fileName       String?  @map("file_name")
+  mimeType       String?  @map("mime_type")
+  fileSize       Int?     @map("file_size")
+  width          Int?
+  height         Int?
+  latitude       Float?
+  longitude      Float?
+  /// A live location keeps moving until this time.
+  liveUntil         DateTime? @map("live_until")
+  locationUpdatedAt DateTime? @map("location_updated_at")
+  isDeleted      Boolean  @default(false) @map("is_deleted")
+  createdAt      DateTime @default(now()) @map("created_at")
+  editedAt       DateTime? @map("edited_at")
+  forwarded      Boolean  @default(false)
+  /// The message this one answers.
+  replyToId      String?  @map("reply_to_id")
+
+  conversation Conversation      @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User              @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  replyTo      Message?          @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies      Message[]         @relation("MessageReplies")
+  reactions    MessageReaction[]
+  hiddenFor    MessageHidden[]
+
+  @@index([conversationId, createdAt])
+  @@map("messages")
+}
+
+/// One reaction per person per message.
+model MessageReaction {
+  id        String   @id @default(uuid())
+  messageId String   @map("message_id")
+  userId    String   @map("user_id")
+  emoji     String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@map("message_reactions")
+}
+
+/// "Delete for me": the message stays for everyone else.
+model MessageHidden {
+  id        String @id @default(uuid())
+  messageId String @map("message_id")
+  userId    String @map("user_id")
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId])
+  @@map("message_hidden")
+}
+
+/// A phone that receives push notifications for an account.
+model DeviceToken {
+  token     String   @id
+  userId    String   @map("user_id")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([userId])
+  @@map("device_tokens")
+}
+
+model PostMedia {
+  id           String  @id @default(uuid())
+  postId       String  @map("post_id")
+  position     Int
+  /// IMAGE | GIF | VIDEO
+  mediaType    String  @map("media_type")
+  url          String
+  thumbnailUrl String? @map("thumbnail_url")
+  width        Int?
+  height       Int?
+
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@index([postId, position])
+  @@map("post_media")
+}
+
+/// What someone did with a LoopMix clip; the "For you" order learns from it.
+model ReelView {
+  id            String   @id @default(uuid())
+  userId        String   @map("user_id")
+  postId        String   @map("post_id")
+  /// Best share of the clip watched in one go; above 1 means it was replayed.
+  completion    Float    @default(0)
+  views         Int      @default(0)
+  notInterested Boolean  @default(false) @map("not_interested")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
+  @@index([userId, updatedAt])
+  @@index([postId])
+  @@map("reel_views")
+}
