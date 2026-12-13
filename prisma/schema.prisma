@@ -36,6 +36,7 @@ model User {
   reports         Report[]
   notifications   Notification[]
   communityBans   CommunityBan[]
+  memberships     CommunityMember[]
   followers       Follow[]  @relation("FollowedUser")
   following       Follow[]  @relation("Follower")
   stories     Story[]
@@ -61,6 +62,7 @@ model Community {
   creator     User      @relation(fields: [creatorId], references: [id], onDelete: Cascade)
   posts       Post[]
   bans        CommunityBan[]
+  members     CommunityMember[]
 
   @@index([name])
   @@index([creatorId])
@@ -225,6 +227,20 @@ model Notification {
 
   @@index([userId, isRead, createdAt])
   @@map("notifications")
+}
+
+model CommunityMember {
+  id          String   @id @default(uuid())
+  communityId String   @map("community_id")
+  userId      String   @map("user_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  community   Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([communityId, userId])
+  @@index([userId])
+  @@map("community_members")
 }
 
 model CommunityBan {

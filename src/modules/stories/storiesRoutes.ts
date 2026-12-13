@@ -19,6 +19,9 @@ import path from "path";
 
 const router = Router();
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Keep in step with StoryLimits in the Android app. */
+const MAX_ACTIVE_STORIES = 10;
+const MAX_VIDEO_MS = 31_000; // 30 seconds, plus the moment cameras take to stop
 const IMAGE_TYPES = /^image\/(jpeg|png|gif|webp|heic|heif)$/;
 const VIDEO_TYPES = /^video\/(mp4|quicktime|webm|3gpp|x-matroska|x-m4v)$/;
 
@@ -181,6 +184,12 @@ router.post(
       const image = files.image?.[0];
       if (!video && !image)
         throw fail(400, "Add a photo or video for your story.");
+
+      const active = await prisma.story.count({ where: { userId: me, ...live() } });
+      if (active >= MAX_ACTIVE_STORIES)
+        throw fail(409, `You can have up to ${MAX_ACTIVE_STORIES} stories at a time.`);
+      if (video && parseInt(String(req.body.durationMs ?? ""), 10) > MAX_VIDEO_MS)
+        throw fail(400, "Story videos can be up to 30 seconds.");
 
       const id = uuidv4();
       let mediaUrl: string;

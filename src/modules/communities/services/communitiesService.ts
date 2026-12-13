@@ -15,7 +15,27 @@ interface ListCommunitiesOptions {
   sort: string;
   cursor?: string;
   limit: number;
+  viewerId?: string;
 }
+
+/** Member count, plus the viewer's own membership row when signed in. */
+const membershipInclude = (viewerId?: string) => ({
+  _count: { select: { posts: true, members: true } },
+  members: { where: { userId: viewerId ?? "" }, select: { id: true } },
+});
+
+const toResponse = <
+  T extends { _count: { posts: number; members: number }; members: unknown[] },
+>({
+  _count,
+  members,
+  ...community
+}: T) => ({
+  ...community,
+  postCount: _count.posts,
+  memberCount: _count.members,
+  isUserSubscribed: members.length > 0,
+});
 
 export class CommunitiesService {
   async createCommunity(data: CreateCommunityData) {
@@ -53,22 +73,14 @@ export class CommunitiesService {
             avatarUrl: true,
           },
         },
-        _count: {
-          select: {
-            posts: true,
-          },
-        },
+        ...membershipInclude(creatorId),
       },
     });
 
-    return {
-      ...community,
-      postCount: community._count.posts,
-      _count: undefined,
-    };
+    return toResponse(community);
   }
 
-  async getCommunityByName(name: string) {
+  async getCommunityByName(name: string, viewerId?: string) {
     const community = await prisma.community.findUnique({
       where: { name },
       include: {
@@ -80,11 +92,7 @@ export class CommunitiesService {
             avatarUrl: true,
           },
         },
-        _count: {
-          select: {
-            posts: true,
-          },
-        },
+        ...membershipInclude(viewerId),
       },
     });
 
@@ -92,15 +100,11 @@ export class CommunitiesService {
       return null;
     }
 
-    return {
-      ...community,
-      postCount: community._count.posts,
-      _count: undefined,
-    };
+    return toResponse(community);
   }
 
   async listCommunities(options: ListCommunitiesOptions) {
-    const { search, sort, cursor, limit } = options;
+    const { search, sort, cursor, limit, viewerId } = options;
 
     const where: any = {
       isPublic: true,
@@ -138,11 +142,7 @@ export class CommunitiesService {
             avatarUrl: true,
           },
         },
-        _count: {
-          select: {
-            posts: true,
-          },
-        },
+        ...membershipInclude(viewerId),
       },
     });
 
@@ -150,17 +150,47 @@ export class CommunitiesService {
     const communitiesData = hasMore ? communities.slice(0, -1) : communities;
     const nextCursor = hasMore ? communities[communities.length - 1].id : null;
 
-    const communitiesWithCounts = communitiesData.map((community) => ({
-      ...community,
-      postCount: community._count.posts,
-      _count: undefined,
-    }));
-
     return {
-      communities: communitiesWithCounts,
+      communities: communitiesData.map(toResponse),
       nextCursor,
       hasMore,
     };
+  }
+
+  async joinCommunity(communityId: string, userId: string) {
+    const community = await prisma.community.findUnique({
+      where: { id: communityId },
+      select: { creatorId: true, isPublic: true },
+    });
+
+    if (!community) {
+      throw Object.assign(new Error("Community not found"), { status: 404 });
+    }
+
+    if (!community.isPublic && community.creatorId !== userId) {
+      throw Object.assign(new Error("This community is private"), { status: 403 });
+    }
+
+    const ban = await prisma.communityBan.findUnique({
+      where: { communityId_userId: { communityId, userId } },
+    });
+
+    if (ban) {
+      throw Object.assign(new Error("You are banned from this community"), { status: 403 });
+    }
+
+    // Joining twice is a no-op.
+    await prisma.communityMember.upsert({
+      where: { communityId_userId: { communityId, userId } },
+      create: { communityId, userId },
+      update: {},
+    });
+  }
+
+  async leaveCommunity(communityId: string, userId: string) {
+    await prisma.communityMember.deleteMany({
+      where: { communityId, userId },
+    });
   }
 
   async banUserFromCommunity(
@@ -201,6 +231,10 @@ export class CommunitiesService {
         userId: targetUserId,
         reason,
       },
+    });
+
+    await prisma.communityMember.deleteMany({
+      where: { communityId, userId: targetUserId },
     });
   }
 

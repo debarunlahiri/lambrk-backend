@@ -183,34 +183,19 @@ start_services() {
     fi
 }
 
-# Function to check and kill processes on ports
+# Function to stop an already running API so this run can take its port.
 check_ports() {
     echo -e "${YELLOW}Checking for processes on service ports...${NC}"
-    
-    local ports=(4400)
-    local ports_in_use=0
-    
-    for port in "${ports[@]}"; do
-        local pid=$(lsof -ti:$port 2>/dev/null || echo "")
-        if [ -n "$pid" ]; then
-            echo -e "${YELLOW}Port $port is in use (PID: $pid). Attempting to stop...${NC}"
-            kill -TERM $pid 2>/dev/null || kill -KILL $pid 2>/dev/null
-            sleep 1
-            local still_running=$(lsof -ti:$port 2>/dev/null || echo "")
-            if [ -n "$still_running" ]; then
-                echo -e "${RED}[ERROR] Failed to free port $port${NC}"
-                ports_in_use=1
-            else
-                echo -e "${GREEN}[OK] Port $port freed${NC}"
-            fi
-        fi
-    done
-    
-    if [ $ports_in_use -eq 1 ]; then
-        echo -e "${YELLOW}Some ports are still in use. Please run './stop.sh' manually and try again.${NC}"
+
+    # The configured port (SERVER_PORT in .env), 4400 by default. PostgreSQL is left running.
+    local port
+    port=$(grep -E '^SERVER_PORT=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"')
+
+    if ! ./scripts/free-port.sh "${port:-4400}"; then
+        echo -e "${YELLOW}Some ports are still in use. Please stop them and try again.${NC}"
         return 1
     fi
-    
+
     return 0
 }
 

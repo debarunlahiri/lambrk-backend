@@ -1,4 +1,4 @@
-import { Request, Response } from "express";
+import { Response } from "express";
 import { apiError } from "../../../utils/apiError";
 import { CommunitiesService } from "../services/communitiesService";
 import { AuthenticatedRequest } from "../../../middleware/authenticate";
@@ -62,13 +62,16 @@ export const createCommunity = async (
 };
 
 export const getCommunityByName = async (
-  req: Request,
+  req: AuthenticatedRequest,
   res: Response,
 ): Promise<void> => {
   try {
     const { name } = req.params;
 
-    const community = await communitiesService.getCommunityByName(name);
+    const community = await communitiesService.getCommunityByName(
+      name,
+      req.user?.userId,
+    );
 
     if (!community) {
       res.status(404).json({
@@ -91,7 +94,7 @@ export const getCommunityByName = async (
 };
 
 export const listCommunities = async (
-  req: Request,
+  req: AuthenticatedRequest,
   res: Response,
 ): Promise<void> => {
   try {
@@ -104,6 +107,7 @@ export const listCommunities = async (
       sort: sort as string,
       cursor: cursor as string,
       limit: limitNum,
+      viewerId: req.user?.userId,
     });
 
     res.status(200).json({
@@ -162,5 +166,45 @@ export const banUserFromCommunity = async (
         error: apiError(error, 500, "Failed to ban user from community")
           .message,
       });
+  }
+};
+
+export const joinCommunity = async (
+  req: AuthenticatedRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const userId = req.user?.userId;
+    if (!userId) {
+      res.status(401).json({ success: false, error: "Unauthorized" });
+      return;
+    }
+
+    await communitiesService.joinCommunity(req.params.id, userId);
+
+    res.status(200).json({ success: true });
+  } catch (error: any) {
+    const { status, message } = apiError(error, 500, "Failed to join community");
+    res.status(status).json({ success: false, error: message });
+  }
+};
+
+export const leaveCommunity = async (
+  req: AuthenticatedRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const userId = req.user?.userId;
+    if (!userId) {
+      res.status(401).json({ success: false, error: "Unauthorized" });
+      return;
+    }
+
+    await communitiesService.leaveCommunity(req.params.id, userId);
+
+    res.status(200).json({ success: true });
+  } catch (error: any) {
+    const { status, message } = apiError(error, 500, "Failed to leave community");
+    res.status(status).json({ success: false, error: message });
   }
 };
