@@ -62,7 +62,12 @@ export class AuthService {
 
   async createAnonymousAccount(
     customUsername?: string,
-    profile: { displayName?: string; bio?: string } = {},
+    profile: {
+      displayName?: string;
+      bio?: string;
+      email?: string;
+      password?: string;
+    } = {},
   ) {
     const requested = customUsername?.trim() || undefined;
     let username = requested;
@@ -91,7 +96,7 @@ export class AuthService {
     const displayName = profile.displayName?.trim().slice(0, 50) || null;
     const bio = profile.bio?.trim().slice(0, 160) || null;
 
-    const password = generateRandomPassword();
+    const password = profile.password ?? generateRandomPassword();
     const hashedPassword = await hashPassword(password);
     const recoveryToken = generateRecoveryToken();
     const recoveryTokenHash = hashRecoveryToken(recoveryToken);
@@ -101,6 +106,7 @@ export class AuthService {
         username,
         displayName,
         bio,
+        email: profile.email?.trim().toLowerCase() || null,
         password: hashedPassword,
         recoveryTokenHash,
         karma: 0,
@@ -517,6 +523,7 @@ export class AuthService {
       throw new Error("Account is banned");
     }
 
+    const user = await this.getProfile(tokenRecord.userId);
     const decoded = verifyRefreshToken(refreshToken);
     const newAccessToken = generateAccessToken({
       userId: decoded.userId,
@@ -542,6 +549,7 @@ export class AuthService {
     return {
       accessToken: newAccessToken,
       refreshToken: newRefreshToken,
+      user,
     };
   }
 }

@@ -50,6 +50,33 @@ WantedBy=multi-user.target
 ```
 `sudo systemctl enable --now lambrk`
 
+## Vercel frontend and CORS
+
+Set these values in the backend's production `.env`:
+
+```env
+CORS_ORIGIN=https://lambrk.com,https://www.lambrk.com
+ADMIN_CORS_ORIGIN=https://lambrk.com,https://www.lambrk.com,https://admin.lambrk.com
+FRONTEND_URL=https://www.lambrk.com
+TRUST_PROXY=1
+```
+
+Origins must match the browser's origin exactly, without a trailing slash. The
+website redirects to `www.lambrk.com`, so allowing only `lambrk.com` is insufficient.
+After changing `.env`, restart the PM2 process:
+
+```bash
+pm2 restart lambrk-backend --update-env
+```
+
+Web registration uses `POST /api/auth/register` with `username`, `email`,
+`password` (at least 8 characters, at most 72 UTF-8 bytes), and optional
+`displayName`. It returns `{ success: true, data: { user, accessToken,
+refreshToken, recoveryToken } }`. Save the recovery token when it is shown.
+The mobile `/api/auth/signup` endpoint retains generated-password registration.
+Refresh uses `POST /api/auth/refresh-token` with JSON `{ "refreshToken": "..." }`
+and returns the new tokens and current user under `data`.
+
 ## What keeps memory and CPU low
 - Uploads (up to 100 MB videos) are streamed to disk, never buffered in RAM.
 - One Prisma pool, `sharp` limited to 1 thread with no cache, `firebase-admin` loaded only at the first Google sign-in.

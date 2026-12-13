@@ -4,6 +4,56 @@ import { AuthService } from "../services/authService";
 
 const authService = new AuthService();
 
+/** Web registration accepts a chosen password; mobile /signup keeps generated credentials. */
+export const registerAccount = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const { username, email, password, displayName } = req.body;
+
+    if (typeof username !== "string" || !username.trim()) {
+      res.status(400).json({ success: false, error: "Username is required" });
+      return;
+    }
+    if (
+      typeof password !== "string" ||
+      password.length < 8 ||
+      Buffer.byteLength(password, "utf8") > 72
+    ) {
+      res.status(400).json({
+        success: false,
+        error: "Password must have at least 8 characters and at most 72 bytes",
+      });
+      return;
+    }
+    if (
+      typeof email !== "string" ||
+      email.trim().length > 254 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+    ) {
+      res.status(400).json({ success: false, error: "Enter a valid email address" });
+      return;
+    }
+    if (displayName !== undefined && typeof displayName !== "string") {
+      res.status(400).json({ success: false, error: "Display name must be text" });
+      return;
+    }
+
+    const { password: _password, recoveryTokenQR: _qr, ...data } =
+      await authService.createAnonymousAccount(username, {
+        displayName,
+        email,
+        password,
+      });
+
+    res.status(201).json({ success: true, data });
+  } catch (error: any) {
+    const failure = apiError(error, 500, "Failed to create account");
+    res.status(failure.status).json({ success: false, error: failure.message });
+  }
+};
+
 export const createAnonymousAccount = async (
   req: Request,
   res: Response,

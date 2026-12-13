@@ -1,6 +1,7 @@
 import { Router } from "express";
 import {
   createAnonymousAccount,
+  registerAccount,
   login,
   logout,
   recoverAccount,
@@ -17,6 +18,7 @@ const router = Router();
 
 router.get("/username-available", checkUsername);
 router.post("/signup", createAnonymousAccount);
+router.post("/register", registerAccount);
 router.post("/login", login);
 router.post("/google", googleSignIn);
 router.post("/logout", authenticate, logout);
