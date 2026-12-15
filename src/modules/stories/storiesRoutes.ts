@@ -101,7 +101,7 @@ router.get("/", authenticate, async (req: Request, res: Response) => {
         latestAt: s.createdAt,
       };
       row.count += 1;
-      if (s.views.length === 0 && s.userId !== me) row.hasUnseen = true;
+      if (s.views.length === 0) row.hasUnseen = true;
       row.latestAt = s.createdAt;
       byUser.set(s.userId, row);
     }
@@ -147,7 +147,8 @@ router.get(
           expiresAt: true,
           user: { select: userSelect },
           views: { where: { viewerId: me }, select: { id: true } },
-          _count: { select: { views: true } },
+          // Watching your own story only settles its ring; it isn't a view.
+          _count: { select: { views: { where: { viewerId: { not: me } } } } },
         },
         take: 100,
       });
@@ -255,13 +256,11 @@ router.post("/:id/view", authenticate, async (req: Request, res: Response) => {
       select: { id: true, userId: true },
     });
     if (!story) throw fail(404, "This story is no longer available");
-    if (story.userId !== me) {
-      await prisma.storyView.upsert({
-        where: { storyId_viewerId: { storyId: story.id, viewerId: me } },
-        create: { storyId: story.id, viewerId: me },
-        update: {},
-      });
-    }
+    await prisma.storyView.upsert({
+      where: { storyId_viewerId: { storyId: story.id, viewerId: me } },
+      create: { storyId: story.id, viewerId: me },
+      update: {},
+    });
     res.json({ success: true, data: {} });
   } catch (e) {
     send(res, e);
@@ -280,7 +279,7 @@ router.get(
       });
       if (!story || story.userId !== me) throw fail(404, "Story not found");
       const views = await prisma.storyView.findMany({
-        where: { storyId: req.params.id },
+        where: { storyId: req.params.id, viewerId: { not: me } },
         orderBy: { createdAt: "desc" },
         take: 100,
         select: { createdAt: true, viewer: { select: userSelect } },

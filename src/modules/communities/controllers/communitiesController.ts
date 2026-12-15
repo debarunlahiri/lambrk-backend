@@ -19,7 +19,7 @@ export const createCommunity = async (
       return;
     }
 
-    const { name, displayName, description, isPublic = true } = req.body;
+    const { name, displayName, description, isPublic = true, rules, isRestricted, isOver18 } = req.body;
     const iconFile = req.file;
 
     if (!name || !displayName) {
@@ -46,6 +46,9 @@ export const createCommunity = async (
       description: description || null,
       iconFile,
       isPublic,
+      rules: typeof rules === "string" ? rules.trim() || null : null,
+      isRestricted: isRestricted === true,
+      isOver18: isOver18 === true,
     });
 
     res.status(201).json({
@@ -60,6 +63,63 @@ export const createCommunity = async (
     });
   }
 };
+
+export const updateCommunity = async (
+  req: AuthenticatedRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const userId = req.user?.userId;
+    if (!userId) {
+      res.status(401).json({ success: false, error: "Unauthorized" });
+      return;
+    }
+
+    // The name is the community's address, so it can't be changed.
+    const { displayName, description, isPublic, rules, isRestricted, isOver18 } = req.body;
+
+    if (displayName !== undefined && (typeof displayName !== "string" || !displayName.trim())) {
+      res.status(400).json({ success: false, error: "Display name is required" });
+      return;
+    }
+
+    const community = await communitiesService.updateCommunity(req.params.id, userId, {
+      displayName: displayName?.trim(),
+      description: typeof description === "string" ? description.trim() || null : undefined,
+      isPublic: typeof isPublic === "boolean" ? isPublic : undefined,
+      rules: typeof rules === "string" ? rules.trim() || null : undefined,
+      isRestricted: typeof isRestricted === "boolean" ? isRestricted : undefined,
+      isOver18: typeof isOver18 === "boolean" ? isOver18 : undefined,
+    });
+
+    res.status(200).json({ success: true, data: { community } });
+  } catch (error: any) {
+    const { status, message } = apiError(error, 500, "Failed to update community");
+    res.status(status).json({ success: false, error: message });
+  }
+};
+
+const uploadImage =
+  (kind: "icon" | "banner") =>
+  async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+    try {
+      const userId = req.user?.userId;
+      if (!userId) {
+        res.status(401).json({ success: false, error: "Unauthorized" });
+        return;
+      }
+
+      const community = await communitiesService.setImage(req.params.id, userId, kind, req.file);
+
+      res.status(200).json({ success: true, data: { community } });
+    } catch (error: any) {
+      const { status, message } = apiError(error, 500, "Failed to upload image");
+      res.status(status).json({ success: false, error: message });
+    }
+  };
+
+export const uploadIcon = uploadImage("icon");
+export const uploadBanner = uploadImage("banner");
 
 export const getCommunityByName = async (
   req: AuthenticatedRequest,

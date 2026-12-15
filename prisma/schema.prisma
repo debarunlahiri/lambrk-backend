@@ -26,6 +26,8 @@ model User {
   updatedAt       DateTime  @updatedAt @map("updated_at")
   isBanned        Boolean   @default(false) @map("is_banned")
   banReason       String?   @map("ban_reason")
+  /// Last signed-in request; drives "online" and "last seen" in chats.
+  lastSeenAt      DateTime? @map("last_seen_at")
 
   posts           Post[]
   comments        Comment[]
@@ -54,7 +56,12 @@ model Community {
   displayName String    @map("display_name")
   description String?
   iconUrl     String?   @map("icon_url")
+  bannerUrl   String?   @map("banner_url")
+  rules       String?
   isPublic    Boolean   @default(true) @map("is_public")
+  /// Only the community admin can post.
+  isRestricted Boolean  @default(false) @map("is_restricted")
+  isOver18    Boolean   @default(false) @map("is_over_18")
   creatorId   String    @map("creator_id")
   createdAt   DateTime  @default(now()) @map("created_at")
   updatedAt   DateTime  @updatedAt @map("updated_at")

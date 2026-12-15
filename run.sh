@@ -189,7 +189,7 @@ check_ports() {
 
     # The configured port (SERVER_PORT in .env), 4400 by default. PostgreSQL is left running.
     local port
-    port=$(grep -E '^SERVER_PORT=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"')
+    port=$(grep -m1 -E '^SERVER_PORT=' .env 2>/dev/null | cut -d= -f2- | tr -d '"')
 
     if ! ./scripts/free-port.sh "${port:-4400}"; then
         echo -e "${YELLOW}Some ports are still in use. Please stop them and try again.${NC}"
@@ -228,7 +228,7 @@ sync_prisma_schema() {
 # Google sign-in needs the Firebase key file; everything else works without it.
 check_firebase_key() {
     local key
-    key=$(grep -E '^FIREBASE_SERVICE_ACCOUNT_PATH=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"')
+    key=$(grep -m1 -E '^FIREBASE_SERVICE_ACCOUNT_PATH=' .env 2>/dev/null | cut -d= -f2- | tr -d '"')
     key="${key:-lambrk-b5a90-firebase-adminsdk-fbsvc-bd82da85db.json}"
     case "$key" in /*) ;; *) key="$PWD/$key" ;; esac
     if [ -f "$key" ]; then

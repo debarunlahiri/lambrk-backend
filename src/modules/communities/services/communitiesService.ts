@@ -1,5 +1,9 @@
 import { prisma } from "../../../config/prisma";
 import { v4 as uuidv4 } from "uuid";
+import fs from "fs";
+import path from "path";
+import sharp from "sharp";
+import { saveUpload, UPLOAD_DIR } from "../../../config/storage";
 
 interface CreateCommunityData {
   creatorId: string;
@@ -8,6 +12,9 @@ interface CreateCommunityData {
   description?: string | null;
   iconFile?: Express.Multer.File;
   isPublic: boolean;
+  rules?: string | null;
+  isRestricted?: boolean;
+  isOver18?: boolean;
 }
 
 interface ListCommunitiesOptions {
@@ -24,22 +31,23 @@ const membershipInclude = (viewerId?: string) => ({
   members: { where: { userId: viewerId ?? "" }, select: { id: true } },
 });
 
+/** The creator is the community admin: always joined, and the only one who can edit it. */
 const toResponse = <
-  T extends { _count: { posts: number; members: number }; members: unknown[] },
->({
-  _count,
-  members,
-  ...community
-}: T) => ({
+  T extends { creatorId: string; _count: { posts: number; members: number }; members: unknown[] },
+>(
+  { _count, members, ...community }: T,
+  viewerId?: string,
+) => ({
   ...community,
   postCount: _count.posts,
   memberCount: _count.members,
-  isUserSubscribed: members.length > 0,
+  isUserSubscribed: members.length > 0 || community.creatorId === viewerId,
+  isUserModerator: community.creatorId === viewerId,
 });
 
 export class CommunitiesService {
   async createCommunity(data: CreateCommunityData) {
-    const { creatorId, name, displayName, description, iconFile, isPublic } =
+    const { creatorId, name, displayName, description, iconFile, isPublic, rules, isRestricted, isOver18 } =
       data;
 
     const existingCommunity = await prisma.community.findUnique({
@@ -62,7 +70,11 @@ export class CommunitiesService {
         description,
         iconUrl,
         isPublic,
+        rules,
+        isRestricted,
+        isOver18,
         creatorId,
+        members: { create: { userId: creatorId } },
       },
       include: {
         creator: {
@@ -77,7 +89,7 @@ export class CommunitiesService {
       },
     });
 
-    return toResponse(community);
+    return toResponse(community, creatorId);
   }
 
   async getCommunityByName(name: string, viewerId?: string) {
@@ -100,7 +112,111 @@ export class CommunitiesService {
       return null;
     }
 
-    return toResponse(community);
+    return toResponse(community, viewerId);
+  }
+
+  async updateCommunity(
+    communityId: string,
+    userId: string,
+    changes: {
+      displayName?: string;
+      description?: string | null;
+      rules?: string | null;
+      isPublic?: boolean;
+      isRestricted?: boolean;
+      isOver18?: boolean;
+    },
+  ) {
+    const existing = await prisma.community.findUnique({
+      where: { id: communityId },
+      select: { creatorId: true },
+    });
+
+    if (!existing) {
+      throw Object.assign(new Error("Community not found"), { status: 404 });
+    }
+
+    if (existing.creatorId !== userId) {
+      throw Object.assign(new Error("Only the community admin can edit it"), { status: 403 });
+    }
+
+    const community = await prisma.community.update({
+      where: { id: communityId },
+      data: changes,
+      include: {
+        creator: {
+          select: {
+            id: true,
+            username: true,
+            displayName: true,
+            avatarUrl: true,
+          },
+        },
+        ...membershipInclude(userId),
+      },
+    });
+
+    return toResponse(community, userId);
+  }
+
+  /** Replaces the community icon or banner (resized; the old file is removed). */
+  async setImage(
+    communityId: string,
+    userId: string,
+    kind: "icon" | "banner",
+    file?: Express.Multer.File,
+  ) {
+    if (!file) {
+      throw Object.assign(new Error("Choose a JPG, PNG or WebP image"), { status: 400 });
+    }
+
+    const before = await prisma.community.findUnique({
+      where: { id: communityId },
+      select: { creatorId: true, iconUrl: true, bannerUrl: true },
+    });
+
+    if (!before) {
+      throw Object.assign(new Error("Community not found"), { status: 404 });
+    }
+
+    if (before.creatorId !== userId) {
+      throw Object.assign(new Error("Only the community admin can edit it"), { status: 403 });
+    }
+
+    const buf = await sharp(file.path)
+      .rotate()
+      .resize(
+        kind === "icon"
+          ? { width: 512, height: 512, fit: "cover" }
+          : { width: 1500, height: 600, fit: "cover" },
+      )
+      .jpeg({ quality: 85 })
+      .toBuffer();
+    const url = await saveUpload("images", `community-${kind}-${uuidv4()}.jpg`, buf);
+    const field = kind === "icon" ? "iconUrl" : "bannerUrl";
+
+    const community = await prisma.community.update({
+      where: { id: communityId },
+      data: { [field]: url },
+      include: {
+        creator: {
+          select: {
+            id: true,
+            username: true,
+            displayName: true,
+            avatarUrl: true,
+          },
+        },
+        ...membershipInclude(userId),
+      },
+    });
+
+    const old = before[field];
+    if (old && old.startsWith("/uploads/")) {
+      fs.rm(path.join(UPLOAD_DIR, old.replace("/uploads/", "")), { force: true }, () => {});
+    }
+
+    return toResponse(community, userId);
   }
 
   async listCommunities(options: ListCommunitiesOptions) {
@@ -151,7 +267,7 @@ export class CommunitiesService {
     const nextCursor = hasMore ? communities[communities.length - 1].id : null;
 
     return {
-      communities: communitiesData.map(toResponse),
+      communities: communitiesData.map((c) => toResponse(c, viewerId)),
       nextCursor,
       hasMore,
     };
@@ -188,6 +304,15 @@ export class CommunitiesService {
   }
 
   async leaveCommunity(communityId: string, userId: string) {
+    const community = await prisma.community.findUnique({
+      where: { id: communityId },
+      select: { creatorId: true },
+    });
+
+    if (community?.creatorId === userId) {
+      throw Object.assign(new Error("The community admin can't leave"), { status: 400 });
+    }
+
     await prisma.communityMember.deleteMany({
       where: { communityId, userId },
     });

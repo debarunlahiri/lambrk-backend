@@ -23,7 +23,7 @@ stop_all_services() {
     echo ""
     
     local port
-    port=$(grep -E '^SERVER_PORT=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"')
+    port=$(grep -m1 -E '^SERVER_PORT=' .env 2>/dev/null | cut -d= -f2- | tr -d '"')
     ./scripts/free-port.sh "${port:-4400}"
 
     echo ""

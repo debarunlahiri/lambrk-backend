@@ -107,6 +107,16 @@ export class PostsService {
     const { userId, imageFile, videoFile, caption, altText, communityId } =
       data;
 
+    if (communityId) {
+      const community = await prisma.community.findUnique({
+        where: { id: communityId },
+        select: { creatorId: true, isRestricted: true },
+      });
+      if (community?.isRestricted && community.creatorId !== userId) {
+        throw Object.assign(new Error("Only the community admin can post here"), { status: 403 });
+      }
+    }
+
     const isVideo = !!videoFile;
     const isGif = !isVideo && imageFile?.mimetype === "image/gif";
     const fileSize = (videoFile ?? imageFile)!.size;

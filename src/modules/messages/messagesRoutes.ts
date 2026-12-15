@@ -13,6 +13,7 @@ import {
   AuthenticatedRequest,
 } from "../../middleware/authenticate";
 import { notify, push } from "../notifications/notify";
+import { withPresence } from "../../utils/presence";
 
 /**
  * Direct messages and group chats. There is no socket server: the app polls.
@@ -67,6 +68,8 @@ const person = {
   displayName: true,
   avatarUrl: true,
 } as const;
+/** For the people you can message; message senders don't carry presence. */
+const member = { ...person, lastSeenAt: true } as const;
 const fail = (status: number, message: string) =>
   Object.assign(new Error(message), { status });
 
@@ -86,7 +89,7 @@ const notHidden = (userId: string) => ({ hiddenFor: { none: { userId } } });
 
 const conversationInclude = (viewerId: string) => ({
   members: {
-    include: { user: { select: person } },
+    include: { user: { select: member } },
     orderBy: { joinedAt: "asc" as const },
   },
   messages: {
@@ -150,7 +153,7 @@ async function present(row: any, viewerId: string) {
     id: row.id,
     isGroup: row.isGroup,
     title: row.title,
-    members: row.members.map((m: any) => m.user),
+    members: row.members.map((m: any) => withPresence(m.user)),
     lastMessage: last ? preview(last) : null,
     lastMessageMine: !!last && last.senderId === viewerId,
     lastMessageAt: row.lastMessageAt,
@@ -527,7 +530,7 @@ router.get(
       .map(([id]) => id);
     const found = await prisma.user.findMany({
       where: { id: { in: ranked }, isBanned: false },
-      select: person,
+      select: member,
     });
     const byId = new Map(found.map((u) => [u.id, u]));
     return {
@@ -542,7 +545,7 @@ router.get(
             : followerIds.has(id)
               ? "Follows you"
               : null;
-        return [{ ...user, relation }];
+        return [{ ...withPresence(user), relation }];
       }),
     };
   }),
@@ -914,6 +917,8 @@ router.get(
       nextCursor: hasMore ? page[page.length - 1].id : null,
       hasMore,
       typing: typingIn(conversation.id, userId),
+      // Keeps "online" current in an open chat.
+      members: conversation.members.map((m) => withPresence(m.user)),
     };
   }),
 );
