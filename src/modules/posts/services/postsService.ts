@@ -119,7 +119,7 @@ export class PostsService {
 
     const isVideo = !!videoFile;
     const isGif = !isVideo && imageFile?.mimetype === "image/gif";
-    const fileSize = (videoFile ?? imageFile)!.size;
+    const fileSize = (videoFile ?? imageFile)?.size ?? 0;
 
     let width: number | undefined = data.width;
     let height: number | undefined = data.height;
@@ -196,7 +196,13 @@ export class PostsService {
         extraMedia: { create: extraMedia },
         imageUrl,
         videoUrl,
-        mediaType: isVideo ? "VIDEO" : isGif ? "GIF" : "IMAGE",
+        mediaType: isVideo
+          ? "VIDEO"
+          : isGif
+            ? "GIF"
+            : imageFile
+              ? "IMAGE"
+              : "TEXT",
         isLoopMix: isVideo && !!data.isLoopMix,
         durationMs: isVideo ? data.durationMs : undefined,
         thumbnailUrl,

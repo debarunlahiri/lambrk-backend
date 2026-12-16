@@ -34,11 +34,13 @@ export const createPost = async (
     const imageFile = files.image?.[0];
     const videoFile = files.video?.[0];
 
-    if (!imageFile && !videoFile) {
+    const hasFile = !!(imageFile || videoFile);
+    const words = String(caption ?? "").trim();
+    if (!hasFile && !words) {
       res.status(400).json({
         success: false,
         error:
-          "Add a photo, GIF or video (allowed videos: MP4, MOV, WebM, 3GP up to 100 MB)",
+          "Write something or add a photo, GIF or video (allowed videos: MP4, MOV, WebM, 3GP up to 100 MB)",
       });
       return;
     }
@@ -50,7 +52,7 @@ export const createPost = async (
       return;
     }
 
-    if (!altText) {
+    if (hasFile && !altText) {
       res.status(400).json({
         success: false,
         error: "Alt text is required for accessibility",
@@ -63,7 +65,9 @@ export const createPost = async (
       return Number.isFinite(n) && n > 0 ? n : undefined;
     };
 
-    const extras = String(isLoopMix) === "true" ? [] : (files.extras ?? []);
+    // Extras only follow a first file.
+    const extras =
+      !hasFile || String(isLoopMix) === "true" ? [] : (files.extras ?? []);
 
     const result = await postsService.createPost({
       userId,
@@ -75,8 +79,8 @@ export const createPost = async (
       width: toInt(width),
       height: toInt(height),
       durationMs: toInt(durationMs),
-      caption: caption || null,
-      altText,
+      caption: words || null,
+      altText: hasFile ? altText : "",
       // Community is optional: without one the post lives on the author's profile and in the feeds.
       communityId: communityId || null,
     });
