@@ -1,3 +1,4 @@
+import { postFeedback } from "../controllers/feedbackController";
 import { Router } from "express";
 import multer from "multer";
 import fs from "fs";
@@ -71,5 +72,6 @@ router.get("/:id", optionalAuthenticate, getPostById);
 router.delete("/:id", authenticate, deletePost);
 router.post("/:id/watch", authenticate, recordWatch);
 router.post("/:id/not-interested", authenticate, markNotInterested);
+router.post("/:id/feedback", authenticate, postFeedback);
 
 export default router;

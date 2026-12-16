@@ -1,3 +1,4 @@
+import { feedFilter, visibleAuthor } from "../../../utils/privacy";
 import { randomUUID } from "crypto";
 import { prisma } from "../../../config/prisma";
 
@@ -169,7 +170,7 @@ async function newSession(viewerId?: string) {
     commentCount: true,
     createdAt: true,
   };
-  const where = { isDeleted: false, isLoopMix: true };
+  const where = { isDeleted: false, isLoopMix: true, user: visibleAuthor(viewerId), AND: await feedFilter(viewerId) };
   const [newest, top, profile] = await Promise.all([
     prisma.post.findMany({ where, select, orderBy: { createdAt: "desc" }, take: NEWEST_POOL }),
     prisma.post.findMany({ where, select, orderBy: { netScore: "desc" }, take: TOP_POOL }),

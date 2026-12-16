@@ -17,8 +17,11 @@ import {
   authenticate,
   AuthenticatedRequest,
 } from "../../middleware/authenticate";
-import { notify, push } from "../notifications/notify";
+import { mentionedNames, notify, push } from "../notifications/notify";
+import { chatData } from "../notifications/context";
 import { withPresence } from "../../utils/presence";
+import { linkPreview } from "../../utils/linkPreview";
+import { isBlocked } from "../../utils/privacy";
 
 /**
  * Direct messages and group chats. There is no socket server: the app polls.
@@ -30,6 +33,7 @@ const MAX_MEMBERS = 32;
 const MAX_LENGTH = 2000;
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const LIVE_MINUTES = [15, 60, 480];
+const MUTE_HOURS = [1, 8, 168];
 const REACTIONS = ["❤️", "👍", "😂", "😮", "😢", "🙏"];
 
 /** The only files that can be sent. The stored extension comes from here, never from the uploaded name. */
@@ -102,6 +106,9 @@ const conversationInclude = (viewerId: string) => ({
     orderBy: [{ createdAt: "desc" as const }, { id: "desc" as const }],
     take: 1,
   },
+  removalVotes: { select: { voterId: true } },
+  community: { select: { id: true, name: true } },
+  joinRequests: { select: { userId: true } },
 });
 
 /** Everything needed to show a message. */
@@ -142,12 +149,50 @@ const isAdmin = (
   m: { userId: string; isAdmin: boolean },
 ) => conversation.isGroup && (m.isAdmin || m.userId === conversation.createdById);
 
+/**
+ * Where a vote to remove the creator stands, or null when there's no creator left in the group to
+ * vote on. It passes with more than half of everyone else, and never on a single person's say.
+ */
+function creatorVote(
+  conversation: {
+    isGroup: boolean;
+    createdById: string;
+    members: { userId: string }[];
+    removalVotes: { voterId: string }[];
+  },
+  viewerId: string,
+) {
+  const { createdById, members, removalVotes } = conversation;
+  if (!conversation.isGroup || !members.some((m) => m.userId === createdById))
+    return null;
+  const voters = members.filter((m) => m.userId !== createdById);
+  // Votes of people who have since gone don't count.
+  const cast = removalVotes.filter((v) =>
+    voters.some((m) => m.userId === v.voterId),
+  );
+  return {
+    count: cast.length,
+    needed: Math.max(2, Math.floor(voters.length / 2) + 1),
+    mine: cast.some((v) => v.voterId === viewerId),
+  };
+}
+
+/** A timed mute stops counting when its time is up; nothing has to clear it. */
+const isMuted = (m: { mutedAt: Date | null; mutedUntil: Date | null }) =>
+  !!m.mutedAt && (!m.mutedUntil || m.mutedUntil > new Date());
+
+/** The same test, for queries: memberships that should still be told about messages. */
+const notMuted = () => ({
+  OR: [{ mutedAt: null }, { mutedUntil: { lte: new Date() } }],
+});
+
 /** A member as the app sees them. */
 const presentMember = (conversation: any, m: any) => ({
   ...withPresence(m.user),
   isAdmin: isAdmin(conversation, m),
-  // For "Seen by" in groups.
+  // For each message's "Seen" and "Received".
   lastReadAt: m.lastReadAt,
+  lastDeliveredAt: m.lastDeliveredAt,
 });
 
 /** Shape sent to the app: members, the last message and how many messages the viewer hasn't read. */
@@ -173,12 +218,17 @@ async function present(row: any, viewerId: string) {
     title: row.title,
     iconUrl: row.iconUrl,
     createdById: row.createdById,
+    creatorVote: creatorVote(row, viewerId),
+    community: row.community,
+    // Only admins can answer them, so only they are told there are any.
+    joinRequests: isAdmin(row, mine) ? row.joinRequests.length : 0,
     members: row.members.map((m: any) => presentMember(row, m)),
     lastMessage: last ? preview(last) : null,
     lastMessageMine: !!last && last.senderId === viewerId,
     lastMessageAt: row.lastMessageAt,
     unreadCount,
-    muted: !!mine.mutedAt,
+    muted: isMuted(mine),
+    mutedUntil: isMuted(mine) ? mine.mutedUntil : null,
   };
 }
 
@@ -240,6 +290,13 @@ function presentMessage(
     createdAt: m.createdAt,
   };
 }
+
+/** Records that everything sent to [userId] so far is now on their device. */
+const delivered = (userId: string) =>
+  prisma.conversationMember.updateMany({
+    where: { userId },
+    data: { lastDeliveredAt: new Date() },
+  });
 
 /** The conversation, only if [userId] belongs to it. Outsiders get the same answer as for a missing one. */
 async function membership(conversationId: string, userId: string) {
@@ -317,7 +374,10 @@ async function post(
   return { message: presentMessage(message, [], senderId) };
 }
 
-/** A new chat message buzzes the others, unless they muted the chat. It isn't listed with the notifications. */
+/**
+ * A new chat message buzzes the others, unless they muted the chat. It isn't listed with the notifications,
+ * except for group members named with @username: they are told even when muted, and it is listed.
+ */
 async function pushMessage(message: any) {
   const conversation = await prisma.conversation.findUnique({
     where: { id: message.conversationId },
@@ -325,17 +385,57 @@ async function pushMessage(message: any) {
       isGroup: true,
       title: true,
       members: {
-        where: { userId: { not: message.senderId }, mutedAt: null },
-        select: { userId: true },
+        where: { userId: { not: message.senderId } },
+        select: {
+          userId: true,
+          mutedAt: true,
+          mutedUntil: true,
+          user: { select: { username: true } },
+        },
       },
     },
   });
   if (!conversation) return;
+  // A forwarded message names people from wherever it was first written.
+  const named = new Set(
+    conversation.isGroup && !message.forwarded
+      ? mentionedNames(message.content).map((n) => n.toLowerCase())
+      : [],
+  );
+  const mentioned = conversation.members.filter((m) =>
+    named.has(m.user.username.toLowerCase()),
+  );
+  mentioned.forEach((m) =>
+    notify({
+      type: "group_mention",
+      actorId: message.senderId,
+      recipientId: m.userId,
+      conversationId: message.conversationId,
+      messageId: message.id,
+      sentence: `mentioned you in ${groupName(conversation.title)}`,
+    }),
+  );
   const sender = message.sender.displayName || message.sender.username;
   const body = preview(message).slice(0, 200);
+  // Those just told of a mention don't get a second buzz for the same message.
+  const others = conversation.members.filter(
+    (m) => !isMuted(m) && !mentioned.includes(m),
+  );
+  const data = await chatData(message.id);
+  // Muted or blocked people don't buzz the phone.
+  const quiet = await prisma.userRestriction.findMany({
+    where: {
+      targetId: message.senderId,
+      kind: { in: ["mute", "block"] },
+      userId: { in: others.map((m) => m.userId) },
+    },
+    select: { userId: true },
+  });
+  const silenced = new Set(quiet.map((q) => q.userId));
   await Promise.all(
-    conversation.members.map((m) =>
+    others.filter((m) => !silenced.has(m.userId)).map((m) =>
       push(m.userId, {
+        ...data,
         type: "message",
         title: conversation.isGroup ? conversation.title || "Group" : sender,
         body: conversation.isGroup ? `${sender}: ${body}` : body,
@@ -410,6 +510,97 @@ function tellGroup(
   );
 }
 
+/** Only people you follow, who follow you, or who have written to you can be put in a group. */
+async function requireConnected(userId: string, ids: string[]) {
+  const links = await prisma.follow.findMany({
+    where: {
+      OR: [
+        { followerId: userId, followingId: { in: ids } },
+        { followingId: userId, followerId: { in: ids } },
+      ],
+    },
+    select: { followerId: true, followingId: true },
+  });
+  const connected = new Set(
+    links.map((l) => (l.followerId === userId ? l.followingId : l.followerId)),
+  );
+  const written = await prisma.message.findMany({
+    where: {
+      senderId: { in: ids },
+      conversation: { isGroup: false, members: { some: { userId } } },
+    },
+    distinct: ["senderId"],
+    select: { senderId: true },
+  });
+  written.forEach((m) => connected.add(m.senderId));
+  if (ids.some((id) => !connected.has(id)))
+    throw fail(
+      403,
+      "You can only add followers, people you follow or people who have messaged you",
+    );
+}
+
+/**
+ * Removes the creator once enough members have voted for it. Run after anything that changes the
+ * votes or how many are needed.
+ */
+async function settleCreatorVote(conversationId: string, actorId: string) {
+  const row = await prisma.conversation.findUnique({
+    where: { id: conversationId },
+    include: conversationInclude(actorId),
+  });
+  if (!row) return;
+  const vote = creatorVote(row, actorId);
+  if (!vote || vote.count < vote.needed) return;
+
+  const creatorId = row.createdById;
+  const rest = row.members.filter((m) => m.userId !== creatorId);
+  await prisma.$transaction([
+    prisma.conversationMember.deleteMany({
+      where: { conversationId, userId: creatorId },
+    }),
+    prisma.creatorRemovalVote.deleteMany({ where: { conversationId } }),
+    // Voted out for good: adding them again doesn't bring the protection back.
+    prisma.conversation.update({
+      where: { id: conversationId },
+      data: { createdById: "" },
+    }),
+    // A group always has an admin: the longest-standing member takes over.
+    ...(rest.some((m) => m.isAdmin)
+      ? []
+      : [
+          prisma.conversationMember.update({
+            where: { id: rest[0].id },
+            data: { isAdmin: true },
+          }),
+        ]),
+  ]);
+  notify({
+    type: "group_removed",
+    actorId,
+    recipientId: creatorId,
+    sentence: `and other members voted you out of ${groupName(row.title)}`,
+  });
+}
+
+/** The community, if [userId] has joined it (or runs it). Its groups are for those people only. */
+async function joinedCommunity(communityId: string, userId: string) {
+  const community = await prisma.community.findUnique({
+    where: { id: communityId },
+    select: {
+      id: true,
+      creatorId: true,
+      members: { where: { userId }, select: { id: true } },
+      bans: { where: { userId }, select: { id: true } },
+    },
+  });
+  if (!community) throw fail(404, "Community not found");
+  const runsIt = community.creatorId === userId;
+  if (community.bans.length || (!runsIt && !community.members.length))
+    throw fail(403, "Join the community first");
+  return { ...community, runsIt };
+}
+
 /** A group the user belongs to; one-to-one chats have no name or icon of their own. */
 async function group(conversationId: string, userId: string) {
   const row = await membership(conversationId, userId);
@@ -434,6 +625,16 @@ const writeLimiter = rateLimit({
 });
 
 // Streamed to disk, never held in RAM.
+// Previews make the server fetch a page, so each account only gets so many.
+const previewLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  keyGenerator: (req) => (req as AuthenticatedRequest).user!.userId,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, error: "Too many link previews. Try again shortly." },
+});
+
 const upload = multer({
   storage: multer.diskStorage({
     destination: TMP_DIR,
@@ -454,6 +655,7 @@ router.get(
   "/",
   handle(async (req) => {
     const userId = req.user!.userId;
+    await delivered(userId);
     const rows = await prisma.conversation.findMany({
       where: {
         members: { some: { userId } },
@@ -480,8 +682,9 @@ router.get(
   "/unread-count",
   handle(async (req) => {
     const userId = req.user!.userId;
+    await delivered(userId);
     const memberships = await prisma.conversationMember.findMany({
-      where: { userId, mutedAt: null },
+      where: { userId, ...notMuted() },
       select: { conversationId: true, lastReadAt: true },
     });
     if (!memberships.length) return { count: 0 };
@@ -496,6 +699,70 @@ router.get(
       },
     });
     return { count };
+  }),
+);
+
+/** The card for a web link in a message; null when the page offers nothing to show. */
+router.get(
+  "/link-preview",
+  previewLimiter,
+  handle(async (req) => {
+    const url = String(req.query.url ?? "").slice(0, 2000);
+    if (!url) throw fail(400, "Which link?");
+    return { preview: await linkPreview(url) };
+  }),
+);
+
+/** The groups listed in a community, for the people who have joined it. */
+router.get(
+  "/community/:communityId",
+  handle(async (req) => {
+    const userId = req.user!.userId;
+    const community = await joinedCommunity(req.params.communityId, userId);
+    const rows = await prisma.conversation.findMany({
+      where: { isGroup: true, communityId: community.id },
+      orderBy: { lastMessageAt: "desc" },
+      take: 50,
+      // Who is in a group is for its members; everyone else sees only how many.
+      select: {
+        id: true,
+        title: true,
+        iconUrl: true,
+        members: { where: { userId }, select: { id: true } },
+        joinRequests: { where: { userId }, select: { id: true } },
+        _count: { select: { members: true } },
+      },
+    });
+    return {
+      groups: rows.map((g) => ({
+        id: g.id,
+        title: g.title ?? "Group",
+        iconUrl: g.iconUrl,
+        memberCount: g._count.members,
+        isMember: g.members.length > 0,
+        requested: g.joinRequests.length > 0,
+      })),
+    };
+  }),
+);
+
+/** Takes a group off a community's list. Only whoever runs the community; the group itself is untouched. */
+router.delete(
+  "/community/:communityId/:id",
+  writeLimiter,
+  handle(async (req) => {
+    const community = await joinedCommunity(req.params.communityId, req.user!.userId);
+    if (!community.runsIt)
+      throw fail(403, "Only the community's admin can remove groups");
+    const { count } = await prisma.conversation.updateMany({
+      where: { id: req.params.id, communityId: community.id },
+      data: { communityId: null },
+    });
+    if (count)
+      await prisma.groupJoinRequest.deleteMany({
+        where: { conversationId: req.params.id },
+      });
+    return { removed: true };
   }),
 );
 
@@ -599,14 +866,16 @@ router.get(
       .map(([id]) => id);
     const found = await prisma.user.findMany({
       where: { id: { in: ranked }, isBanned: false },
-      select: member,
+      select: { ...member, hideFromMutualList: true },
     });
     const byId = new Map(found.map((u) => [u.id, u]));
     return {
       people: ranked.flatMap((id) => {
         const user = byId.get(id);
         if (!user) return [];
-        const mutual = followingIds.has(id) && followerIds.has(id);
+        const { hideFromMutualList, ...shown } = user;
+        const mutual =
+          !hideFromMutualList && followingIds.has(id) && followerIds.has(id);
         const relation = mutual
           ? "Mutual"
           : followingIds.has(id)
@@ -614,7 +883,7 @@ router.get(
             : followerIds.has(id)
               ? "Follows you"
               : null;
-        return [{ ...withPresence(user), relation }];
+        return [{ ...withPresence(shown), relation }];
       }),
     };
   }),
@@ -630,6 +899,8 @@ router.post(
     if (!username) throw fail(400, "Choose who to message");
     const [other] = await findPeople([username]);
     if (other.id === userId) throw fail(400, "You can't message yourself");
+    if (await isBlocked(userId, other.id))
+      throw fail(403, "You can't message this account");
 
     const directKey = [userId, other.id].sort().join(":");
     const row = await prisma.conversation.upsert({
@@ -661,47 +932,30 @@ router.post(
       throw fail(400, `A group can have up to ${MAX_MEMBERS} people`);
 
     const others = (await findPeople(usernames)).filter((p) => p.id !== userId);
-    if (others.length < 2)
+    // A community's group can start empty: the community's members join it from there.
+    const communityId = req.body?.communityId
+      ? String(req.body.communityId)
+      : null;
+    if (communityId) {
+      if (!(await joinedCommunity(communityId, userId)).runsIt)
+        throw fail(403, "Only the community's admin can add groups to it");
+    } else if (others.length < 2)
       throw fail(400, "Pick at least two people for a group");
 
     const ids = others.map((p) => p.id);
-    const links = await prisma.follow.findMany({
-      where: {
-        OR: [
-          { followerId: userId, followingId: { in: ids } },
-          { followingId: userId, followerId: { in: ids } },
-        ],
-      },
-      select: { followerId: true, followingId: true },
-    });
-    const connected = new Set(
-      links.map((l) =>
-        l.followerId === userId ? l.followingId : l.followerId,
-      ),
-    );
-    const written = await prisma.message.findMany({
-      where: {
-        senderId: { in: ids },
-        conversation: { isGroup: false, members: { some: { userId } } },
-      },
-      distinct: ["senderId"],
-      select: { senderId: true },
-    });
-    written.forEach((m) => connected.add(m.senderId));
-    if (ids.some((id) => !connected.has(id)))
-      throw fail(
-        403,
-        "You can only add followers, people you follow or people who have messaged you",
-      );
+    await requireConnected(userId, ids);
 
     const title =
       typeof req.body?.title === "string"
         ? req.body.title.trim().slice(0, 80)
         : "";
+    // Without a name it would be listed by its members' names.
+    if (communityId && !title) throw fail(400, "Give the group a name first");
     const row = await prisma.conversation.create({
       data: {
         isGroup: true,
         title: title || null,
+        communityId,
         createdById: userId,
         members: { create: [userId, ...ids].map((id) => ({ userId: id })) },
       },
@@ -959,6 +1213,7 @@ router.get(
   handle(async (req) => {
     const userId = req.user!.userId;
     const conversation = await membership(req.params.id, userId);
+    await delivered(userId);
     const mine = conversation.members.find((m) => m.userId === userId)!;
     const limit = Math.min(
       Math.max(parseInt(String(req.query.limit || "30"), 10) || 30, 1),
@@ -1043,6 +1298,12 @@ router.post(
   handle(async (req) => {
     const userId = req.user!.userId;
     const conversation = await membership(req.params.id, userId);
+    // A chat that already exists is closed by a block; groups carry on.
+    const other = conversation.isGroup
+      ? null
+      : conversation.members.find((m) => m.userId !== userId);
+    if (other && (await isBlocked(userId, other.userId)))
+      throw fail(403, "You can't message this account");
     const content =
       typeof req.body?.content === "string" ? req.body.content.trim() : "";
     if (!content) throw fail(400, "Write a message first");
@@ -1197,12 +1458,40 @@ router.post(
   "/:id/mute",
   handle(async (req) => {
     const muted = req.body?.muted === true;
+    // No length means until it is turned back on.
+    const hours = req.body?.hours == null ? null : Number(req.body.hours);
+    if (hours !== null && !MUTE_HOURS.includes(hours))
+      throw fail(400, "Choose how long to mute for");
+    const mutedUntil =
+      muted && hours !== null ? new Date(Date.now() + hours * 3_600_000) : null;
     const { count } = await prisma.conversationMember.updateMany({
       where: { conversationId: req.params.id, userId: req.user!.userId },
-      data: { mutedAt: muted ? new Date() : null },
+      data: { mutedAt: muted ? new Date() : null, mutedUntil },
     });
     if (!count) throw fail(404, "Conversation not found");
     return { muted };
+  }),
+);
+
+/** Flags a group or a one-to-one chat for review. Reporting it again replaces the reason. */
+router.post(
+  "/:id/report",
+  writeLimiter,
+  handle(async (req) => {
+    const userId = req.user!.userId;
+    const reason = String(req.body?.reason ?? "").trim().slice(0, 200);
+    if (!reason) throw fail(400, "Say what's wrong");
+    const conversation = await membership(req.params.id, userId);
+    const reportedUserId = conversation.isGroup
+      ? null
+      : (conversation.members.find((m) => m.userId !== userId)?.userId ?? null);
+    const key = { conversationId: conversation.id, reporterId: userId };
+    await prisma.conversationReport.upsert({
+      where: { conversationId_reporterId: key },
+      create: { ...key, reportedUserId, reason },
+      update: { reason, status: "pending" },
+    });
+    return { reported: true };
   }),
 );
 
@@ -1228,6 +1517,14 @@ router.delete(
     if (!conversation.isGroup) throw fail(400, "Only groups can be left");
     await prisma.conversationMember.deleteMany({
       where: { conversationId: conversation.id, userId: req.user!.userId },
+    });
+    await prisma.creatorRemovalVote.deleteMany({
+      where: {
+        conversationId: conversation.id,
+        ...(req.user!.userId === conversation.createdById
+          ? {}
+          : { voterId: req.user!.userId }),
+      },
     });
     if (conversation.members.length <= 1) {
       const files = await prisma.message.findMany({
@@ -1255,8 +1552,311 @@ router.delete(
           sentence: `left ${groupName(conversation.title)}, so you're now an admin`,
         });
       }
+      await settleCreatorVote(conversation.id, req.user!.userId);
     }
     return { left: true };
+  }),
+);
+
+/** Lists a group in a community, or takes it off with no communityId. Only group admins can. */
+router.put(
+  "/:id/community",
+  writeLimiter,
+  handle(async (req) => {
+    const userId = req.user!.userId;
+    const conversation = await group(req.params.id, userId);
+    const me = conversation.members.find((m) => m.userId === userId)!;
+    if (!isAdmin(conversation, me))
+      throw fail(403, "Only an admin can change the group's community");
+    const communityId = req.body?.communityId
+      ? String(req.body.communityId)
+      : null;
+    if (communityId) {
+      // Without a name it would be listed by its members' names.
+      if (!conversation.title) throw fail(400, "Give the group a name first");
+      if (!(await joinedCommunity(communityId, userId)).runsIt)
+        throw fail(403, "Only the community's admin can add groups to it");
+    }
+    await prisma.conversation.update({
+      where: { id: conversation.id },
+      data: { communityId },
+    });
+    if (communityId !== conversation.communityId)
+      await prisma.groupJoinRequest.deleteMany({
+        where: { conversationId: conversation.id },
+      });
+    return {
+      conversation: await present(
+        await membership(conversation.id, userId),
+        userId,
+      ),
+    };
+  }),
+);
+
+/** Asks to join a group listed in a community the user belongs to. An admin of the group answers. */
+router.post(
+  "/:id/join",
+  writeLimiter,
+  handle(async (req) => {
+    const userId = req.user!.userId;
+    const found = await prisma.conversation.findUnique({
+      where: { id: req.params.id },
+      select: {
+        id: true,
+        title: true,
+        isGroup: true,
+        createdById: true,
+        communityId: true,
+        members: { select: { userId: true, isAdmin: true } },
+      },
+    });
+    // An unlisted group answers like a missing one.
+    if (!found?.isGroup || !found.communityId)
+      throw fail(404, "Conversation not found");
+    await joinedCommunity(found.communityId, userId);
+    if (found.members.some((m) => m.userId === userId))
+      return { requested: false };
+    const key = { conversationId: found.id, userId };
+    const earlier = await prisma.groupJoinRequest.findUnique({
+      where: { conversationId_userId: key },
+    });
+    if (!earlier) {
+      await prisma.groupJoinRequest.create({ data: key });
+      found.members
+        .filter((m) => isAdmin(found, m))
+        .forEach((m) =>
+          notify({
+            type: "group_join_request",
+            actorId: userId,
+            recipientId: m.userId,
+            conversationId: found.id,
+            sentence: `asked to join ${groupName(found.title)}`,
+          }),
+        );
+    }
+    return { requested: true };
+  }),
+);
+
+/** Takes back the user's own request. */
+router.delete(
+  "/:id/join",
+  writeLimiter,
+  handle(async (req) => {
+    await prisma.groupJoinRequest.deleteMany({
+      where: { conversationId: req.params.id, userId: req.user!.userId },
+    });
+    return { requested: false };
+  }),
+);
+
+/** The group, if [userId] is one of its admins. */
+async function adminGroup(conversationId: string, userId: string) {
+  const conversation = await group(conversationId, userId);
+  const me = conversation.members.find((m) => m.userId === userId)!;
+  if (!isAdmin(conversation, me))
+    throw fail(403, "Only an admin can manage join requests");
+  return conversation;
+}
+
+/** Who is waiting to be let in, longest first. */
+router.get(
+  "/:id/requests",
+  handle(async (req) => {
+    const conversation = await adminGroup(req.params.id, req.user!.userId);
+    const rows = await prisma.groupJoinRequest.findMany({
+      where: { conversationId: conversation.id, user: { isBanned: false } },
+      orderBy: { createdAt: "asc" },
+      take: 100,
+      select: { user: { select: member } },
+    });
+    return { users: rows.map((r) => withPresence(r.user)) };
+  }),
+);
+
+/** Lets someone who asked in, or turns them down. */
+router.post(
+  "/:id/requests/:userId",
+  writeLimiter,
+  handle(async (req) => {
+    const adminId = req.user!.userId;
+    const conversation = await adminGroup(req.params.id, adminId);
+    if (typeof req.body?.approve !== "boolean")
+      throw fail(400, "Say whether to let them in");
+    const key = { conversationId: conversation.id, userId: req.params.userId };
+    const asked = await prisma.groupJoinRequest.findUnique({
+      where: { conversationId_userId: key },
+    });
+    // Already answered by another admin, or taken back: nothing left to do.
+    if (asked) {
+      const already = conversation.members.some((m) => m.userId === key.userId);
+      if (req.body.approve && !already) {
+        if (conversation.members.length >= MAX_MEMBERS)
+          throw fail(400, "This group is full");
+        await prisma.conversationMember.createMany({
+          // What was said before they joined stays out of their history.
+          data: [{ ...key, clearedAt: new Date() }],
+          skipDuplicates: true,
+        });
+        notify({
+          type: "group_join_approved",
+          actorId: adminId,
+          recipientId: key.userId,
+          conversationId: conversation.id,
+          sentence: `let you into ${groupName(conversation.title)}`,
+        });
+      }
+      await prisma.groupJoinRequest.deleteMany({ where: key });
+    }
+    return {
+      conversation: await present(
+        await membership(conversation.id, adminId),
+        adminId,
+      ),
+    };
+  }),
+);
+
+/** Adds people to a group. Only admins can. */
+router.post(
+  "/:id/members",
+  writeLimiter,
+  handle(async (req) => {
+    const userId = req.user!.userId;
+    const list: unknown = req.body?.usernames;
+    if (!Array.isArray(list)) throw fail(400, "Choose people to add");
+    const conversation = await group(req.params.id, userId);
+    const me = conversation.members.find((m) => m.userId === userId)!;
+    if (!isAdmin(conversation, me))
+      throw fail(403, "Only an admin can add members");
+
+    const usernames = [
+      ...new Set(list.map((u) => String(u).trim()).filter(Boolean)),
+    ];
+    if (!usernames.length) throw fail(400, "Choose people to add");
+    if (usernames.length >= MAX_MEMBERS)
+      throw fail(400, `A group can have up to ${MAX_MEMBERS} people`);
+    const inGroup = new Set(conversation.members.map((m) => m.userId));
+    const ids = (await findPeople(usernames))
+      .map((p) => p.id)
+      .filter((id) => !inGroup.has(id));
+    if (conversation.members.length + ids.length > MAX_MEMBERS)
+      throw fail(400, `A group can have up to ${MAX_MEMBERS} people`);
+
+    if (ids.length) {
+      await requireConnected(userId, ids);
+      // What was said before they joined stays out of their history.
+      const now = new Date();
+      await prisma.conversationMember.createMany({
+        data: ids.map((id) => ({
+          conversationId: conversation.id,
+          userId: id,
+          clearedAt: now,
+        })),
+        skipDuplicates: true,
+      });
+      await prisma.groupJoinRequest.deleteMany({
+        where: { conversationId: conversation.id, userId: { in: ids } },
+      });
+      ids.forEach((id) =>
+        notify({
+          type: "group_added",
+          actorId: userId,
+          recipientId: id,
+          conversationId: conversation.id,
+        }),
+      );
+    }
+    return {
+      conversation: await present(
+        await membership(conversation.id, userId),
+        userId,
+      ),
+    };
+  }),
+);
+
+/** Takes someone out of a group. Only admins can, and never the creator: that takes a vote. */
+router.delete(
+  "/:id/members/:userId",
+  writeLimiter,
+  handle(async (req) => {
+    const userId = req.user!.userId;
+    const conversation = await group(req.params.id, userId);
+    const me = conversation.members.find((m) => m.userId === userId)!;
+    if (!isAdmin(conversation, me))
+      throw fail(403, "Only an admin can remove members");
+    const target = conversation.members.find(
+      (m) => m.userId === req.params.userId,
+    );
+    if (!target) throw fail(404, "That person isn't in this group");
+    if (target.userId === userId) throw fail(400, "Leave the group instead");
+    if (target.userId === conversation.createdById)
+      throw fail(403, "The group's creator can only be removed by a vote");
+
+    await prisma.conversationMember.delete({ where: { id: target.id } });
+    await prisma.creatorRemovalVote.deleteMany({
+      where: { conversationId: conversation.id, voterId: target.userId },
+    });
+    notify({
+      type: "group_removed",
+      actorId: userId,
+      recipientId: target.userId,
+      sentence: `removed you from ${groupName(conversation.title)}`,
+    });
+    await settleCreatorVote(conversation.id, userId);
+    return {
+      conversation: await present(
+        await membership(conversation.id, userId),
+        userId,
+      ),
+    };
+  }),
+);
+
+/** Votes to remove the group's creator, or takes the vote back. Everyone but the creator has one. */
+router.post(
+  "/:id/creator-vote",
+  writeLimiter,
+  handle(async (req) => {
+    const userId = req.user!.userId;
+    if (typeof req.body?.remove !== "boolean")
+      throw fail(400, "Say whether to vote for removal");
+    const conversation = await group(req.params.id, userId);
+    const vote = creatorVote(conversation, userId);
+    if (!vote) throw fail(400, "The group's creator is no longer in it");
+    if (userId === conversation.createdById)
+      throw fail(403, "You can't vote on your own removal");
+
+    const key = { conversationId: conversation.id, voterId: userId };
+    if (req.body.remove) {
+      await prisma.creatorRemovalVote.upsert({
+        where: { conversationId_voterId: key },
+        create: key,
+        update: {},
+      });
+      // The first vote tells everyone there is one to take part in.
+      if (vote.count === 0)
+        conversation.members.forEach((m) =>
+          notify({
+            type: "group_vote",
+            actorId: userId,
+            recipientId: m.userId,
+            conversationId: conversation.id,
+            sentence: `started a vote to remove the creator of ${groupName(conversation.title)}`,
+          }),
+        );
+      await settleCreatorVote(conversation.id, userId);
+    } else {
+      await prisma.creatorRemovalVote.deleteMany({ where: key });
+    }
+    return {
+      conversation: await present(
+        await membership(conversation.id, userId),
+        userId,
+      ),
+    };
   }),
 );
 
@@ -1327,7 +1927,7 @@ router.put(
   }),
 );
 
-/** Makes a member an admin, or takes that back. Only admins can; the creator always stays one. */
+/** Makes a member an admin, or takes that back. Only admins can; the creator stays one unless voted out. */
 router.post(
   "/:id/admins",
   writeLimiter,

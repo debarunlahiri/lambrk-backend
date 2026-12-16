@@ -64,3 +64,31 @@ export const getFollowing = handle((req) =>
     viewerId: req.user?.userId,
   }),
 );
+
+export const getPrivacy = handle((req) =>
+  users.privacy(req.user!.userId).then((privacy) => ({ privacy })),
+);
+export const updatePrivacy = handle((req) =>
+  users
+    .updatePrivacy(req.user!.userId, req.body ?? {})
+    .then((privacy) => ({ privacy })),
+);
+export const getFollowRequests = handle((req) =>
+  users.followRequests(req.user!.userId).then((list) => ({ users: list })),
+);
+export const answerFollowRequest = handle(async (req) => {
+  if (typeof req.body?.approve !== "boolean")
+    throw Object.assign(new Error("Say whether to let them follow"), { status: 400 });
+  await users.answerFollowRequest(req.user!.userId, req.params.userId, req.body.approve);
+  return { done: true };
+});
+
+export const restrict = handle(async (req) => {
+  if (typeof req.body?.on !== "boolean")
+    throw Object.assign(new Error("Say whether to turn it on"), { status: 400 });
+  await users.restrict(req.user!.userId, req.params.id, String(req.body.kind ?? ""), req.body.on);
+  return { done: true };
+});
+export const getRestrictions = handle((req) =>
+  users.restrictions(req.user!.userId).then((restrictions) => ({ restrictions })),
+);

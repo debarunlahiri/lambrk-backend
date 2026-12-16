@@ -29,6 +29,16 @@ model User {
   /// Last signed-in request; drives "online" and "last seen" in chats.
   lastSeenAt      DateTime? @map("last_seen_at")
 
+  // Privacy settings.
+  privateAccount       Boolean @default(false) @map("private_account")
+  hideFollowerCount    Boolean @default(false) @map("hide_follower_count")
+  hideFollowerList     Boolean @default(false) @map("hide_follower_list")
+  hideFollowingCount   Boolean @default(false) @map("hide_following_count")
+  hideFollowingList    Boolean @default(false) @map("hide_following_list")
+  hideFollowButton     Boolean @default(false) @map("hide_follow_button")
+  hideFromMutualList   Boolean @default(false) @map("hide_from_mutual_list")
+  messageButtonEnabled Boolean @default(true) @map("message_button_enabled")
+
   posts           Post[]
   comments        Comment[]
   votes           Vote[]
@@ -47,6 +57,12 @@ model User {
   conversations ConversationMember[]
   messages      Message[]
 
+  groupJoinRequests GroupJoinRequest[]
+  followRequestsIn  FollowRequest[]    @relation("RequestedFollow")
+  followRequestsOut FollowRequest[]    @relation("FollowRequester")
+  restrictionsMade  UserRestriction[]  @relation("RestrictionBy")
+  restrictionsOn    UserRestriction[]  @relation("RestrictionOn")
+  postFeedback      PostFeedback[]
   @@map("users")
 }
 
@@ -70,6 +86,8 @@ model Community {
   posts       Post[]
   bans        CommunityBan[]
   members     CommunityMember[]
+  /// Group chats its admins have added here.
+  groups      Conversation[]
 
   @@index([name])
   @@index([creatorId])
@@ -113,6 +131,7 @@ model Post {
   reports       Report[]
   /// The second and later files of a post; the first one is in the columns above.
   extraMedia    PostMedia[]
+  feedback      PostFeedback[]
   reelViews     ReelView[]
 
   @@index([communityId, createdAt])
@@ -227,6 +246,8 @@ model Notification {
   /// Who did it, for opening their profile.
   actorUsername  String? @map("actor_username")
   conversationId String? @map("conversation_id")
+  /// The chat message it is about, for showing what was said.
+  messageId      String? @map("message_id")
   isRead    Boolean  @default(false) @map("is_read")
   createdAt DateTime @default(now()) @map("created_at")
 
@@ -362,14 +383,22 @@ model Conversation {
   iconUrl       String?  @map("icon_url")
   /// The two user ids of a one-to-one chat, sorted, so a pair only ever has one. Null for groups.
   directKey     String?  @unique @map("direct_key")
+  /// Empty once a group's creator has been voted out: nobody is protected after that.
   createdById   String   @map("created_by_id")
   createdAt     DateTime @default(now()) @map("created_at")
   lastMessageAt DateTime @default(now()) @map("last_message_at")
 
-  members  ConversationMember[]
-  messages Message[]
+  /// The community a group is listed in, where its members can join it.
+  communityId  String?    @map("community_id")
+  community    Community? @relation(fields: [communityId], references: [id], onDelete: SetNull)
+
+  members      ConversationMember[]
+  messages     Message[]
+  removalVotes CreatorRemovalVote[]
+  joinRequests GroupJoinRequest[]
 
   @@index([lastMessageAt])
+  @@index([communityId])
   @@map("conversations")
 }
 
@@ -378,8 +407,12 @@ model ConversationMember {
   conversationId String   @map("conversation_id")
   userId         String   @map("user_id")
   lastReadAt     DateTime @default(now()) @map("last_read_at")
+  /// When this member's app last fetched chats: messages up to then have reached them.
+  lastDeliveredAt DateTime? @map("last_delivered_at")
   /// Muted chats don't count towards the unread badge.
   mutedAt        DateTime? @map("muted_at")
+  /// When a timed mute ends. Null with mutedAt set means until the member turns it back on.
+  mutedUntil     DateTime? @map("muted_until")
   /// History before this is hidden for this member.
   clearedAt      DateTime? @map("cleared_at")
   /// Can make other members of a group admin. The group's creator is one even when this is false.
@@ -392,6 +425,95 @@ model ConversationMember {
   @@unique([conversationId, userId])
   @@index([userId])
   @@map("conversation_members")
+}
+
+/// A member's vote to remove a group's creator, who can't be removed any other way.
+model CreatorRemovalVote {
+  id             String   @id @default(uuid())
+  conversationId String   @map("conversation_id")
+  voterId        String   @map("voter_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, voterId])
+  @@map("creator_removal_votes")
+}
+
+/// A chat someone has flagged for review. Kept without relations, so it outlives a deleted chat.
+model ConversationReport {
+  id             String   @id @default(uuid())
+  conversationId String   @map("conversation_id")
+  reporterId     String   @map("reporter_id")
+  /// The other person, when a one-to-one chat is reported.
+  reportedUserId String?  @map("reported_user_id")
+  reason         String
+  status         String   @default("pending")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@unique([conversationId, reporterId])
+  @@index([status, createdAt])
+  @@map("conversation_reports")
+}
+
+/// Someone asking, from its community page, to be let into a group. An admin answers.
+model GroupJoinRequest {
+  id             String   @id @default(uuid())
+  conversationId String   @map("conversation_id")
+  userId         String   @map("user_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@map("group_join_requests")
+}
+
+/// Someone waiting to follow a private account.
+model FollowRequest {
+  id          String   @id @default(uuid())
+  requesterId String   @map("requester_id")
+  targetId    String   @map("target_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  requester User @relation("FollowRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  target    User @relation("RequestedFollow", fields: [targetId], references: [id], onDelete: Cascade)
+
+  @@unique([requesterId, targetId])
+  @@index([targetId])
+  @@map("follow_requests")
+}
+
+/// What one account has done about another: "hide" their posts, "mute" their notifications, or "block".
+model UserRestriction {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  targetId  String   @map("target_id")
+  kind      String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user   User @relation("RestrictionBy", fields: [userId], references: [id], onDelete: Cascade)
+  target User @relation("RestrictionOn", fields: [targetId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, targetId, kind])
+  @@index([targetId, kind])
+  @@map("user_restrictions")
+}
+
+/// A post someone doesn't want: "hidden", "not_interested", or "fewer" posts like it.
+model PostFeedback {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  postId    String   @map("post_id")
+  kind      String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
+  @@map("post_feedback")
 }
 
 model Message {

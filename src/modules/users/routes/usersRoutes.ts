@@ -16,6 +16,12 @@ import {
   unfollow,
   getFollowers,
   getFollowing,
+  getPrivacy,
+  updatePrivacy,
+  getFollowRequests,
+  answerFollowRequest,
+  restrict,
+  getRestrictions,
 } from "../controllers/usersController";
 
 const router = Router();
@@ -38,6 +44,12 @@ const cleanup: import("express").RequestHandler = (req, res, next) => {
 };
 
 router.patch("/me", authenticate, updateMe);
+router.get("/me/restrictions", authenticate, getRestrictions);
+router.put("/:id/restriction", authenticate, restrict);
+router.get("/me/privacy", authenticate, getPrivacy);
+router.patch("/me/privacy", authenticate, updatePrivacy);
+router.get("/me/follow-requests", authenticate, getFollowRequests);
+router.post("/me/follow-requests/:userId", authenticate, answerFollowRequest);
 router.put("/me/avatar", authenticate, cleanup, image, uploadAvatar);
 router.put("/me/cover", authenticate, cleanup, image, uploadCover);
 router.get("/:id/followers", optionalAuthenticate, getFollowers);

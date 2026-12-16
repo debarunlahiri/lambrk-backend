@@ -1,3 +1,5 @@
+import { canSee, visibleAuthor } from "../../../utils/privacy";
+import { contexts } from "../../notifications/context";
 import { prisma } from "../../../config/prisma";
 import { notify, notifyMentions } from "../../notifications/notify";
 
@@ -44,7 +46,7 @@ export class InteractionsService {
       select: { id: true, isDeleted: true, userId: true },
     });
 
-    if (!post || post.isDeleted) {
+    if (!post || post.isDeleted || !(await canSee(post.userId, userId))) {
       throw new Error("Post not found");
     }
 
@@ -135,7 +137,7 @@ export class InteractionsService {
       select: { id: true, isDeleted: true, userId: true },
     });
 
-    if (!post || post.isDeleted) {
+    if (!post || post.isDeleted || !(await canSee(post.userId, userId))) {
       throw new Error("Post not found");
     }
 
@@ -211,10 +213,10 @@ export class InteractionsService {
 
     const post = await prisma.post.findUnique({
       where: { id: postId },
-      select: { id: true, isDeleted: true },
+      select: { id: true, isDeleted: true, userId: true },
     });
 
-    if (!post || post.isDeleted) {
+    if (!post || post.isDeleted || !(await canSee(post.userId, userId))) {
       throw new Error("Post not found");
     }
 
@@ -226,7 +228,7 @@ export class InteractionsService {
     }
 
     const comments = await prisma.comment.findMany({
-      where: { postId },
+      where: { postId, user: visibleAuthor(userId) },
       orderBy,
       take: limit + 1,
       cursor: cursor ? { id: cursor } : undefined,
@@ -371,10 +373,10 @@ export class InteractionsService {
   async savePost(postId: string, userId: string) {
     const post = await prisma.post.findUnique({
       where: { id: postId },
-      select: { id: true, isDeleted: true },
+      select: { id: true, isDeleted: true, userId: true },
     });
 
-    if (!post || post.isDeleted) {
+    if (!post || post.isDeleted || !(await canSee(post.userId, userId))) {
       throw new Error("Post not found");
     }
 
@@ -414,7 +416,7 @@ export class InteractionsService {
     }
 
     const savedPosts = await prisma.savedPost.findMany({
-      where: { userId },
+      where: { userId, post: { user: visibleAuthor(userId) } },
       orderBy,
       take: limit + 1,
       cursor: cursor ? { id: cursor } : undefined,
@@ -469,10 +471,10 @@ export class InteractionsService {
   async reportPost(postId: string, userId: string, reason: string) {
     const post = await prisma.post.findUnique({
       where: { id: postId },
-      select: { id: true, isDeleted: true },
+      select: { id: true, isDeleted: true, userId: true },
     });
 
-    if (!post || post.isDeleted) {
+    if (!post || post.isDeleted || !(await canSee(post.userId, userId))) {
       throw new Error("Post not found");
     }
 
@@ -526,10 +528,12 @@ export class InteractionsService {
       select: { username: true, avatarUrl: true },
     });
     const avatars = new Map(actors.map((a) => [a.username, a.avatarUrl]));
+    const about = await contexts(notificationsData, userId);
 
     return {
       notifications: notificationsData.map((n) => ({
         ...n,
+        ...about.get(n.id),
         actorUsername: avatars.has(actorOf(n)) ? actorOf(n) : null,
         actorAvatarUrl: avatars.get(actorOf(n)) ?? null,
       })),

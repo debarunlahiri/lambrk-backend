@@ -5,6 +5,7 @@ import { v4 as uuidv4 } from "uuid";
 import { saveUpload, UPLOAD_DIR } from "../../../config/storage";
 import { prisma } from "../../../config/prisma";
 import { notify } from "../../notifications/notify";
+import { canSee, isBlocked, PRIVACY_FIELDS, privacySelect } from "../../../utils/privacy";
 
 const userSelect = {
   id: true,
@@ -27,7 +28,7 @@ export class UsersService {
   async getProfile(username: string, viewerId?: string) {
     const user = await prisma.user.findUnique({
       where: { username },
-      select: userSelect,
+      select: { ...userSelect, ...privacySelect },
     });
     if (!user) throw fail(404, "User not found");
 
@@ -47,13 +48,137 @@ export class UsersService {
           })
         : null,
     ]);
+    const isMe = viewerId === user.id;
+    const {
+      privateAccount,
+      hideFollowerCount,
+      hideFollowerList,
+      hideFollowingCount,
+      hideFollowingList,
+      hideFollowButton,
+      hideFromMutualList,
+      messageButtonEnabled,
+      ...shown
+    } = user;
+    const allowed = isMe || !privateAccount || !!mine;
+    const requested =
+      !!viewerId &&
+      !mine &&
+      !!(await prisma.followRequest.findUnique({
+        where: { requesterId_targetId: { requesterId: viewerId, targetId: user.id } },
+        select: { id: true },
+      }));
     return {
-      ...user,
+      ...shown,
       postCount,
-      followerCount,
-      followingCount,
+      // Hidden numbers are left out, not sent as zero.
+      followerCount: isMe || !hideFollowerCount ? followerCount : null,
+      followingCount: isMe || !hideFollowingCount ? followingCount : null,
       isFollowedByMe: !!mine,
+      followRequested: requested,
+      privateAccount,
+      // Someone already following can still unfollow.
+      canShowFollowButton: !hideFollowButton || !!mine || requested,
+      canViewFollowerList: isMe || (allowed && !hideFollowerList),
+      canViewFollowingList: isMe || (allowed && !hideFollowingList),
+      messageButtonEnabled,
     };
+  }
+
+  /** Turns "hide", "mute" or "block" on or off for another account. */
+  async restrict(userId: string, targetId: string, kind: string, on: boolean) {
+    if (!["hide", "mute", "block"].includes(kind)) throw fail(400, "Unknown action");
+    if (userId === targetId) throw fail(400, "That's your own account");
+    const target = await prisma.user.findUnique({ where: { id: targetId }, select: { id: true } });
+    if (!target) throw fail(404, "User not found");
+    const key = { userId, targetId, kind };
+    if (!on) {
+      await prisma.userRestriction.deleteMany({ where: key });
+      return;
+    }
+    await prisma.userRestriction.upsert({
+      where: { userId_targetId_kind: key },
+      create: key,
+      update: {},
+    });
+    if (kind === "block") {
+      // Blocking also ends following, in both directions.
+      const either = [
+        { followerId: userId, followingId: targetId },
+        { followerId: targetId, followingId: userId },
+      ];
+      await prisma.follow.deleteMany({ where: { OR: either } });
+      await prisma.followRequest.deleteMany({
+        where: {
+          OR: [
+            { requesterId: userId, targetId },
+            { requesterId: targetId, targetId: userId },
+          ],
+        },
+      });
+    }
+  }
+
+  async restrictions(userId: string) {
+    const rows = await prisma.userRestriction.findMany({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+      take: 200,
+      select: { kind: true, target: { select: userSelect } },
+    });
+    return rows.map((r) => ({ kind: r.kind, user: r.target }));
+  }
+
+  async privacy(userId: string) {
+    return prisma.user.findUniqueOrThrow({ where: { id: userId }, select: privacySelect });
+  }
+
+  async updatePrivacy(userId: string, input: Record<string, unknown>) {
+    const data: Record<string, boolean> = {};
+    for (const field of PRIVACY_FIELDS)
+      if (typeof input[field] === "boolean") data[field] = input[field] as boolean;
+    if (!Object.keys(data).length) throw fail(400, "Nothing to change");
+    const settings = await prisma.user.update({
+      where: { id: userId },
+      data,
+      select: privacySelect,
+    });
+    // Going public lets everyone who was waiting in.
+    if (data.privateAccount === false) {
+      const waiting = await prisma.followRequest.findMany({
+        where: { targetId: userId },
+        select: { requesterId: true },
+      });
+      await prisma.follow.createMany({
+        data: waiting.map((w) => ({ followerId: w.requesterId, followingId: userId })),
+        skipDuplicates: true,
+      });
+      await prisma.followRequest.deleteMany({ where: { targetId: userId } });
+    }
+    return settings;
+  }
+
+  async followRequests(userId: string) {
+    const rows = await prisma.followRequest.findMany({
+      where: { targetId: userId, requester: { isBanned: false } },
+      orderBy: { createdAt: "asc" },
+      take: 100,
+      select: { requester: { select: userSelect } },
+    });
+    return rows.map((r) => r.requester);
+  }
+
+  async answerFollowRequest(userId: string, requesterId: string, approve: boolean) {
+    const key = { requesterId, targetId: userId };
+    const { count } = await prisma.followRequest.deleteMany({ where: key });
+    // Taken back already: nothing to let in.
+    if (count && approve) {
+      await prisma.follow.createMany({
+        data: [{ followerId: requesterId, followingId: userId }],
+        skipDuplicates: true,
+      });
+      notify({ type: "follow_approved", actorId: userId, recipientId: requesterId });
+    }
   }
 
   /** Updates the signed-in user's own profile text. Blank optional fields are cleared. */
@@ -134,10 +259,13 @@ export class UsersService {
     if (viewerId === targetId) throw fail(400, "You can't follow yourself");
     const target = await prisma.user.findUnique({
       where: { id: targetId },
-      select: { id: true },
+      select: { id: true, privateAccount: true, hideFollowButton: true },
     });
     if (!target) throw fail(404, "User not found");
 
+    let requested = false;
+    if (follow && (await isBlocked(viewerId, targetId)))
+      throw fail(403, "You can't follow this account");
     if (follow) {
       const already = await prisma.follow.findUnique({
         where: {
@@ -148,7 +276,19 @@ export class UsersService {
         },
         select: { id: true },
       });
-      await prisma.follow.upsert({
+      if (!already && target.hideFollowButton)
+        throw fail(403, "This account doesn't take new followers");
+      if (!already && target.privateAccount) {
+        const key = { requesterId: viewerId, targetId };
+        const asked = await prisma.followRequest.findUnique({
+          where: { requesterId_targetId: key },
+        });
+        if (!asked) {
+          await prisma.followRequest.create({ data: key });
+          notify({ type: "follow_request", actorId: viewerId, recipientId: targetId });
+        }
+        requested = true;
+      } else await prisma.follow.upsert({
         where: {
           followerId_followingId: {
             followerId: viewerId,
@@ -158,7 +298,7 @@ export class UsersService {
         create: { followerId: viewerId, followingId: targetId },
         update: {},
       });
-      if (!already)
+      if (!already && !requested)
         notify({
           type: "user_follow",
           actorId: viewerId,
@@ -168,11 +308,14 @@ export class UsersService {
       await prisma.follow.deleteMany({
         where: { followerId: viewerId, followingId: targetId },
       });
+      await prisma.followRequest.deleteMany({
+        where: { requesterId: viewerId, targetId },
+      });
     }
     const followerCount = await prisma.follow.count({
       where: { followingId: targetId },
     });
-    return { following: follow, followerCount };
+    return { following: follow && !requested, requested, followerCount };
   }
 
   /** kind "followers": people who follow userId. kind "following": people userId follows. */
@@ -182,6 +325,16 @@ export class UsersService {
     opts: { cursor?: string; limit: number; viewerId?: string },
   ) {
     const isFollowers = kind === "followers";
+    if (opts.viewerId !== userId) {
+      const owner = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { hideFollowerList: true, hideFollowingList: true },
+      });
+      if (!owner) throw fail(404, "User not found");
+      const hidden = isFollowers ? owner.hideFollowerList : owner.hideFollowingList;
+      if (hidden || !(await canSee(userId, opts.viewerId)))
+        throw fail(403, "This list is private");
+    }
     const rows = await prisma.follow.findMany({
       where: isFollowers ? { followingId: userId } : { followerId: userId },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],

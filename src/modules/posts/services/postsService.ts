@@ -1,3 +1,4 @@
+import { feedFilter, visibleAuthor } from "../../../utils/privacy";
 import { prisma } from "../../../config/prisma";
 import { notifyMentions } from "../../notifications/notify";
 import sharp from "sharp";
@@ -280,6 +281,8 @@ export class PostsService {
     } else if (mediaType === "IMAGE") {
       where.mediaType = { in: ["IMAGE", "GIF"] };
     }
+    where.user = visibleAuthor(userId);
+    if (!authorId) where.AND = await feedFilter(userId);
     // LoopMix clips live only in the LoopMix tab; every regular feed (home, community, profile) excludes them.
     where.isLoopMix = !!loopMixOnly;
 
@@ -347,7 +350,7 @@ export class PostsService {
     const { ids, nextCursor, hasMore } = await forYouPage(cursor, limit, userId);
 
     const posts = await prisma.post.findMany({
-      where: { id: { in: ids }, isDeleted: false },
+      where: { id: { in: ids }, isDeleted: false, user: visibleAuthor(userId), AND: await feedFilter(userId) },
       include: {
         user: {
           select: {
@@ -421,6 +424,7 @@ export class PostsService {
       where: {
         id: postId,
         isDeleted: false,
+        user: visibleAuthor(userId),
       },
       include: {
         user: {
@@ -530,6 +534,8 @@ export class PostsService {
       where: {
         isDeleted: false,
         isLoopMix: false,
+        user: visibleAuthor(userId),
+        AND: await feedFilter(userId),
         createdAt: {
           gte: timeFilter,
         },

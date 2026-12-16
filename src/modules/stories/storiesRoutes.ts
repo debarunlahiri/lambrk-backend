@@ -1,3 +1,4 @@
+import { canSee } from "../../utils/privacy";
 import { Router, Request, Response } from "express";
 import multer from "multer";
 import fs from "fs";
@@ -21,7 +22,7 @@ const router = Router();
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Keep in step with StoryLimits in the Android app. */
 const MAX_ACTIVE_STORIES = 10;
-const MAX_VIDEO_MS = 31_000; // 30 seconds, plus the moment cameras take to stop
+const MAX_VIDEO_MS = 121_000; // 2 minutes, plus the moment cameras take to stop
 const IMAGE_TYPES = /^image\/(jpeg|png|gif|webp|heic|heif)$/;
 const VIDEO_TYPES = /^video\/(mp4|quicktime|webm|3gpp|x-matroska|x-m4v)$/;
 
@@ -31,7 +32,7 @@ const upload = multer({
     destination: TMP_DIR,
     filename: (_req, _file, cb) => cb(null, uuidv4()),
   }),
-  limits: { fileSize: 60 * 1024 * 1024, files: 1 },
+  limits: { fileSize: 100 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) =>
     cb(
       null,
@@ -76,7 +77,13 @@ router.get("/", authenticate, async (req: Request, res: Response) => {
       select: { followingId: true },
       take: 500,
     });
-    const ids = [me, ...follows.map((f) => f.followingId)];
+    // Accounts hidden, muted or blocked drop out of the row of stories.
+    const quiet = await prisma.userRestriction.findMany({
+      where: { userId: me },
+      select: { targetId: true },
+    });
+    const left = new Set(quiet.map((q) => q.targetId));
+    const ids = [me, ...follows.map((f) => f.followingId).filter((id) => !left.has(id))];
     const stories = await prisma.story.findMany({
       where: { userId: { in: ids }, ...live() },
       orderBy: { createdAt: "asc" },
@@ -134,6 +141,8 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const me = (req as AuthenticatedRequest).user!.userId;
+      if (!(await canSee(req.params.userId, me)))
+        throw fail(404, "This story is no longer available");
       const rows = await prisma.story.findMany({
         where: { userId: req.params.userId, ...live() },
         orderBy: { createdAt: "asc" },
@@ -190,7 +199,7 @@ router.post(
       if (active >= MAX_ACTIVE_STORIES)
         throw fail(409, `You can have up to ${MAX_ACTIVE_STORIES} stories at a time.`);
       if (video && parseInt(String(req.body.durationMs ?? ""), 10) > MAX_VIDEO_MS)
-        throw fail(400, "Story videos can be up to 30 seconds.");
+        throw fail(400, "Story videos can be up to 2 minutes.");
 
       const id = uuidv4();
       let mediaUrl: string;
@@ -255,7 +264,8 @@ router.post("/:id/view", authenticate, async (req: Request, res: Response) => {
       where: { id: req.params.id, ...live() },
       select: { id: true, userId: true },
     });
-    if (!story) throw fail(404, "This story is no longer available");
+    if (!story || !(await canSee(story.userId, me)))
+      throw fail(404, "This story is no longer available");
     await prisma.storyView.upsert({
       where: { storyId_viewerId: { storyId: story.id, viewerId: me } },
       create: { storyId: story.id, viewerId: me },
@@ -304,40 +314,60 @@ router.delete("/:id", authenticate, async (req: Request, res: Response) => {
       select: { userId: true, mediaUrl: true },
     });
     if (!story || story.userId !== me) throw fail(404, "Story not found");
+    await removeFile(story.mediaUrl);
     await prisma.story.delete({ where: { id: req.params.id } });
-    removeFile(story.mediaUrl);
     res.json({ success: true, data: {} });
   } catch (e) {
     send(res, e);
   }
 });
 
-function removeFile(mediaUrl: string) {
-  const rel = mediaUrl.replace(/^\/uploads\//, "");
-  const abs = path.join(UPLOAD_DIR, rel);
-  if (abs.startsWith(UPLOAD_DIR)) fs.rm(abs, { force: true }, () => {});
+/** Removes a story's file from disk; a file that is already gone counts as removed. */
+async function removeFile(mediaUrl: string) {
+  const file = path.resolve(UPLOAD_DIR, mediaUrl.replace(/^\/uploads\//, ""));
+  if (file.startsWith(UPLOAD_DIR + path.sep))
+    await fs.promises.rm(file, { force: true });
 }
 
-/** Deletes expired stories and their files. Runs hourly; cheap (indexed, batch of 200). */
+/**
+ * Deletes every expired story for good: its file first, then its row (views go with it). A file that
+ * can't be removed keeps its row, so the next run tries again instead of leaving it on disk unnoticed.
+ */
+async function purgeExpired() {
+  for (;;) {
+    const old = await prisma.story.findMany({
+      where: { expiresAt: { lte: new Date() } },
+      select: { id: true, mediaUrl: true },
+      take: 200,
+    });
+    if (!old.length) return;
+    const results = await Promise.allSettled(old.map((s) => removeFile(s.mediaUrl)));
+    const gone = old.filter((_, i) => results[i].status === "fulfilled");
+    results.forEach((r) => {
+      if (r.status === "rejected") console.error("[stories] couldn't delete a file", r.reason);
+    });
+    if (!gone.length) return;
+    await prisma.story.deleteMany({ where: { id: { in: gone.map((s) => s.id) } } });
+  }
+}
+
+/** Checks every minute, so a story is gone from disk about a minute after its 24 hours are up. */
 export function startStoryCleanup() {
+  let running = false;
   const run = async () => {
+    if (running) return;
+    running = true;
     try {
-      const old = await prisma.story.findMany({
-        where: { expiresAt: { lte: new Date() } },
-        select: { id: true, mediaUrl: true },
-        take: 200,
-      });
-      if (!old.length) return;
-      await prisma.story.deleteMany({
-        where: { id: { in: old.map((s) => s.id) } },
-      });
-      old.forEach((s) => removeFile(s.mediaUrl));
+      await purgeExpired();
     } catch (e) {
       console.error("[stories] cleanup failed", e);
+    } finally {
+      running = false;
     }
   };
-  setTimeout(run, 30_000).unref();
-  setInterval(run, 60 * 60 * 1000).unref();
+  // Also soon after starting, for whatever expired while the server was down.
+  setTimeout(run, 10_000).unref();
+  setInterval(run, 60_000).unref();
 }
 
 export default router;

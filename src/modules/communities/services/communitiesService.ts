@@ -18,6 +18,8 @@ interface CreateCommunityData {
 }
 
 interface ListCommunitiesOptions {
+  /** Only the ones the viewer created. */
+  owned?: boolean;
   search?: string;
   sort: string;
   cursor?: string;
@@ -220,11 +222,11 @@ export class CommunitiesService {
   }
 
   async listCommunities(options: ListCommunitiesOptions) {
-    const { search, sort, cursor, limit, viewerId } = options;
+    const { search, sort, cursor, limit, viewerId, owned } = options;
 
-    const where: any = {
-      isPublic: true,
-    };
+    // Your own are listed whether or not they're public.
+    const where: any =
+      owned && viewerId ? { creatorId: viewerId } : { isPublic: true };
 
     if (search) {
       where.OR = [

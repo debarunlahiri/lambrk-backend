@@ -1,3 +1,4 @@
+import { feedFilter, visibleAuthor } from "../../utils/privacy";
 import { Router, Request, Response } from "express";
 import { prisma } from "../../config/prisma";
 import { apiError } from "../../utils/apiError";
@@ -61,9 +62,10 @@ router.get("/", optionalAuthenticate, async (req: Request, res: Response) => {
         ? prisma.post.findMany({
             where: {
               isDeleted: false,
-              user: { isBanned: false },
+              user: { AND: [{ isBanned: false }, visibleAuthor(viewerId)] },
               ...(type === "all" ? {} : { isLoopMix: type === "loopmix" }),
               OR: [{ caption: match }, { altText: match }],
+              AND: await feedFilter(viewerId),
             },
             orderBy: { createdAt: "desc" },
             take: 30,
@@ -89,8 +91,8 @@ router.get("/", optionalAuthenticate, async (req: Request, res: Response) => {
             where: {
               isDeleted: false,
               content: match,
-              post: { isDeleted: false },
-              user: { isBanned: false },
+              post: { isDeleted: false, user: visibleAuthor(viewerId) },
+              user: { AND: [{ isBanned: false }, visibleAuthor(viewerId)] },
             },
             orderBy: { createdAt: "desc" },
             take: 20,

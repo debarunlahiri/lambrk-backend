@@ -165,6 +165,7 @@ export const listCommunities = async (
     const result = await communitiesService.listCommunities({
       search: search as string,
       sort: sort as string,
+      owned: req.query.owned === "true",
       cursor: cursor as string,
       limit: limitNum,
       viewerId: req.user?.userId,

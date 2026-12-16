@@ -1,5 +1,7 @@
 import { prisma } from "../../config/prisma";
 import { getFirebaseAdmin } from "../auth/config/firebase";
+import { chatData, contexts } from "./context";
+import { isSilenced } from "../../utils/privacy";
 
 /**
  * Everything that tells someone "this happened": a row for the notifications screen and a push to their phone.
@@ -18,7 +20,14 @@ export type NotificationType =
   | "group_renamed"
   | "group_icon"
   | "group_admin"
-  | "group_admin_removed";
+  | "group_admin_removed"
+  | "group_removed"
+  | "group_vote"
+  | "group_mention"
+  | "group_join_request"
+  | "group_join_approved"
+  | "follow_request"
+  | "follow_approved";
 
 const SENTENCE: Record<NotificationType, string> = {
   post_comment: "commented on your post",
@@ -33,6 +42,13 @@ const SENTENCE: Record<NotificationType, string> = {
   group_icon: "changed a group's icon",
   group_admin: "made you an admin",
   group_admin_removed: "removed you as an admin",
+  group_removed: "removed you from a group",
+  group_vote: "started a vote to remove a group's creator",
+  group_mention: "mentioned you in a group",
+  group_join_request: "asked to join your group",
+  group_join_approved: "let you into a group",
+  follow_request: "asked to follow you",
+  follow_approved: "accepted your follow request",
 };
 
 /** Likes and follows can be toggled: they update the earlier row instead of piling up. */
@@ -45,6 +61,7 @@ interface Notice {
   postId?: string | null;
   commentId?: string | null;
   conversationId?: string | null;
+  messageId?: string | null;
   /** Says what happened more precisely than the type's usual sentence; follows the actor's name. */
   sentence?: string;
 }
@@ -60,12 +77,14 @@ async function create({
   postId = null,
   commentId = null,
   conversationId = null,
+  messageId = null,
   sentence,
 }: Notice) {
   if (actorId === recipientId) return;
+  if (await isSilenced(recipientId, actorId)) return;
   const actor = await prisma.user.findUnique({
     where: { id: actorId },
-    select: { username: true },
+    select: { username: true, displayName: true, avatarUrl: true },
   });
   if (!actor) return;
   const content = `${actor.username} ${sentence ?? SENTENCE[type]}`;
@@ -89,7 +108,7 @@ async function create({
     }
   }
 
-  await prisma.notification.create({
+  const row = await prisma.notification.create({
     data: {
       userId: recipientId,
       type,
@@ -97,11 +116,22 @@ async function create({
       postId,
       commentId,
       conversationId,
+      messageId,
       actorUsername: actor.username,
       isRead: false,
     },
   });
+  const about = (await contexts([row], recipientId)).get(row.id);
   await push(recipientId, {
+    ...(messageId ? await chatData(messageId) : {}),
+    notificationId: row.id,
+    commentId: commentId ?? "",
+    actorName: actor.displayName || actor.username,
+    actorUsername: actor.username,
+    actorAvatar: actor.avatarUrl ?? "",
+    preview: about?.preview ?? "",
+    image: about?.imageUrl ?? "",
+    context: about?.context ?? "",
     type,
     title: "Lambrk",
     body: content,
@@ -111,13 +141,9 @@ async function create({
   });
 }
 
-/** Tells the people named with @username in [text]. */
-export function notifyMentions(
-  text: string | null | undefined,
-  notice: Omit<Notice, "recipientId">,
-  except: string[] = [],
-): void {
-  const names = [
+/** The names written as @username in [text]. */
+export function mentionedNames(text: string | null | undefined): string[] {
+  return [
     ...new Set(
       [
         ...String(text ?? "").matchAll(
@@ -125,7 +151,16 @@ export function notifyMentions(
         ),
       ].map((m) => m[1]),
     ),
-  ].slice(0, 10);
+  ];
+}
+
+/** Tells the people named with @username in [text]. */
+export function notifyMentions(
+  text: string | null | undefined,
+  notice: Omit<Notice, "recipientId">,
+  except: string[] = [],
+): void {
+  const names = mentionedNames(text).slice(0, 10);
   if (!names.length) return;
   prisma.user
     .findMany({
