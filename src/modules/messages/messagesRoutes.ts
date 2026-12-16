@@ -6,7 +6,12 @@ import path from "path";
 import sharp from "sharp";
 import { v4 as uuidv4 } from "uuid";
 import { prisma } from "../../config/prisma";
-import { TMP_DIR, CHAT_UPLOAD_DIR } from "../../config/storage";
+import {
+  TMP_DIR,
+  CHAT_UPLOAD_DIR,
+  UPLOAD_DIR,
+  saveUpload,
+} from "../../config/storage";
 import { apiError } from "../../utils/apiError";
 import {
   authenticate,
@@ -132,6 +137,19 @@ function preview(m: any): string {
   }
 }
 
+const isAdmin = (
+  conversation: { isGroup: boolean; createdById: string },
+  m: { userId: string; isAdmin: boolean },
+) => conversation.isGroup && (m.isAdmin || m.userId === conversation.createdById);
+
+/** A member as the app sees them. */
+const presentMember = (conversation: any, m: any) => ({
+  ...withPresence(m.user),
+  isAdmin: isAdmin(conversation, m),
+  // For "Seen by" in groups.
+  lastReadAt: m.lastReadAt,
+});
+
 /** Shape sent to the app: members, the last message and how many messages the viewer hasn't read. */
 async function present(row: any, viewerId: string) {
   const mine = row.members.find((m: any) => m.userId === viewerId);
@@ -153,7 +171,9 @@ async function present(row: any, viewerId: string) {
     id: row.id,
     isGroup: row.isGroup,
     title: row.title,
-    members: row.members.map((m: any) => withPresence(m.user)),
+    iconUrl: row.iconUrl,
+    createdById: row.createdById,
+    members: row.members.map((m: any) => presentMember(row, m)),
     lastMessage: last ? preview(last) : null,
     lastMessageMine: !!last && last.senderId === viewerId,
     lastMessageAt: row.lastMessageAt,
@@ -347,6 +367,55 @@ const removeFile = (filePath?: string | null) => {
       () => {},
     );
 };
+
+/** Group icons are public files, like avatars; a replaced one is removed from disk. */
+const removeIcon = (iconUrl?: string | null) => {
+  if (iconUrl)
+    fs.rm(
+      path.join(UPLOAD_DIR, "images", path.basename(iconUrl)),
+      { force: true },
+      () => {},
+    );
+};
+
+const iconUpload = multer({
+  storage: multer.diskStorage({
+    destination: TMP_DIR,
+    filename: (_req, _file, cb) => cb(null, uuidv4()),
+  }),
+  limits: { fileSize: 15 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) =>
+    cb(null, /^image\/(jpeg|png|webp|heic|heif)$/.test(file.mimetype)),
+}).single("image");
+
+/** The name people know a group by. */
+const groupName = (title: string | null) =>
+  title ? `“${title}”` : "your group";
+
+/** Tells every other member about a change to the group. */
+function tellGroup(
+  conversation: { id: string; members: { userId: string }[] },
+  actorId: string,
+  type: "group_renamed" | "group_icon",
+  sentence: string,
+) {
+  conversation.members.forEach((m) =>
+    notify({
+      type,
+      actorId,
+      recipientId: m.userId,
+      conversationId: conversation.id,
+      sentence,
+    }),
+  );
+}
+
+/** A group the user belongs to; one-to-one chats have no name or icon of their own. */
+async function group(conversationId: string, userId: string) {
+  const row = await membership(conversationId, userId);
+  if (!row.isGroup) throw fail(400, "Only groups can be changed");
+  return row;
+}
 
 const router = Router();
 router.use(authenticate);
@@ -918,7 +987,9 @@ router.get(
       hasMore,
       typing: typingIn(conversation.id, userId),
       // Keeps "online" current in an open chat.
-      members: conversation.members.map((m) => withPresence(m.user)),
+      members: conversation.members.map((m) =>
+        presentMember(conversation, m),
+      ),
     };
   }),
 );
@@ -1165,8 +1236,135 @@ router.delete(
       });
       await prisma.conversation.delete({ where: { id: conversation.id } });
       files.forEach((f) => removeFile(f.filePath));
+      removeIcon(conversation.iconUrl);
+    } else {
+      // A group always has an admin: the longest-standing member takes over.
+      const rest = conversation.members.filter(
+        (m) => m.userId !== req.user!.userId,
+      );
+      if (!rest.some((m) => isAdmin(conversation, m))) {
+        await prisma.conversationMember.update({
+          where: { id: rest[0].id },
+          data: { isAdmin: true },
+        });
+        notify({
+          type: "group_admin",
+          actorId: req.user!.userId,
+          recipientId: rest[0].userId,
+          conversationId: conversation.id,
+          sentence: `left ${groupName(conversation.title)}, so you're now an admin`,
+        });
+      }
     }
     return { left: true };
+  }),
+);
+
+/** Renames a group; any member can. An empty name goes back to listing the members. */
+router.patch(
+  "/:id",
+  writeLimiter,
+  handle(async (req) => {
+    const userId = req.user!.userId;
+    if (typeof req.body?.title !== "string")
+      throw fail(400, "Enter a group name");
+    const conversation = await group(req.params.id, userId);
+    const { id } = conversation;
+    const title = req.body.title.trim().slice(0, 80) || null;
+    if (title !== conversation.title) {
+      await prisma.conversation.update({ where: { id }, data: { title } });
+      tellGroup(
+        conversation,
+        userId,
+        "group_renamed",
+        title ? `renamed the group to “${title}”` : "removed the group's name",
+      );
+    }
+    return {
+      conversation: await present(await membership(id, userId), userId),
+    };
+  }),
+);
+
+/** Sets a group's picture from the "image" field; any member can. */
+router.put(
+  "/:id/icon",
+  writeLimiter,
+  cleanupTemp,
+  iconUpload,
+  handle(async (req) => {
+    const userId = req.user!.userId;
+    const conversation = await group(req.params.id, userId);
+    if (!req.file) throw fail(400, "Choose a JPEG, PNG, WebP or HEIC photo");
+    let data: Buffer;
+    try {
+      data = await sharp(req.file.path)
+        .rotate()
+        .resize({ width: 512, height: 512, fit: "cover" })
+        .jpeg({ quality: 85 })
+        .toBuffer();
+    } catch {
+      throw fail(400, "Couldn't read that image");
+    }
+    const iconUrl = await saveUpload("images", `group-icon-${uuidv4()}.jpg`, data);
+    await prisma.conversation.update({
+      where: { id: conversation.id },
+      data: { iconUrl },
+    });
+    removeIcon(conversation.iconUrl);
+    tellGroup(
+      conversation,
+      userId,
+      "group_icon",
+      `changed the icon of ${groupName(conversation.title)}`,
+    );
+    return {
+      conversation: await present(
+        await membership(conversation.id, userId),
+        userId,
+      ),
+    };
+  }),
+);
+
+/** Makes a member an admin, or takes that back. Only admins can; the creator always stays one. */
+router.post(
+  "/:id/admins",
+  writeLimiter,
+  handle(async (req) => {
+    const userId = req.user!.userId;
+    const conversation = await group(req.params.id, userId);
+    const me = conversation.members.find((m) => m.userId === userId)!;
+    if (!isAdmin(conversation, me))
+      throw fail(403, "Only an admin can change admins");
+    const target = conversation.members.find(
+      (m) => m.userId === String(req.body?.userId),
+    );
+    if (!target) throw fail(404, "That person isn't in this group");
+    const admin = req.body?.admin === true;
+    if (!admin && target.userId === conversation.createdById)
+      throw fail(403, "The group's creator is always an admin");
+    if (admin !== isAdmin(conversation, target)) {
+      await prisma.conversationMember.update({
+        where: { id: target.id },
+        data: { isAdmin: admin },
+      });
+      notify({
+        type: admin ? "group_admin" : "group_admin_removed",
+        actorId: userId,
+        recipientId: target.userId,
+        conversationId: conversation.id,
+        sentence: admin
+          ? `made you an admin of ${groupName(conversation.title)}`
+          : `removed you as an admin of ${groupName(conversation.title)}`,
+      });
+    }
+    return {
+      conversation: await present(
+        await membership(conversation.id, userId),
+        userId,
+      ),
+    };
   }),
 );
 

@@ -1,0 +1,89 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and smoke test
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: lambrk_user
+          POSTGRES_PASSWORD: ci_only_password
+          POSTGRES_DB: lambrk
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U lambrk_user -d lambrk"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://lambrk_user:ci_only_password@localhost:5432/lambrk?schema=public
+      JWT_SECRET: ci-only-secret
+      JWT_REFRESH_SECRET: ci-only-refresh-secret
+      ADMIN_JWT_SECRET: ci-only-admin-secret
+      SERVER_PORT: 4400
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26 # the version on the server
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npx prisma generate
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Apply the schema to an empty database
+        run: npx prisma db push --skip-generate
+      - name: Start the API and check /health
+        run: |
+          node dist/index.js > server.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:4400/health && exit 0
+            sleep 1
+          done
+          cat server.log
+          exit 1
+      - name: Pack the build
+        run: tar czf dist.tar.gz dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist.tar.gz
+          retention-days: 7
+
+  deploy:
+    name: Deploy to Lightsail
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: Deploy
+        env:
+          TARGET: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
+        # The key is locked on the server to the deploy script, which reads the commit id and the build.
+        run: ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes "$TARGET" "$GITHUB_SHA" < dist.tar.gz

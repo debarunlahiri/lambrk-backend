@@ -358,6 +358,8 @@ model Conversation {
   id            String   @id @default(uuid())
   isGroup       Boolean  @default(false) @map("is_group")
   title         String?
+  /// A group's picture, under /uploads. Null shows the members' faces.
+  iconUrl       String?  @map("icon_url")
   /// The two user ids of a one-to-one chat, sorted, so a pair only ever has one. Null for groups.
   directKey     String?  @unique @map("direct_key")
   createdById   String   @map("created_by_id")
@@ -380,6 +382,8 @@ model ConversationMember {
   mutedAt        DateTime? @map("muted_at")
   /// History before this is hidden for this member.
   clearedAt      DateTime? @map("cleared_at")
+  /// Can make other members of a group admin. The group's creator is one even when this is false.
+  isAdmin        Boolean  @default(false) @map("is_admin")
   joinedAt       DateTime @default(now()) @map("joined_at")
 
   conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)

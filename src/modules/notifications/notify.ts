@@ -14,7 +14,11 @@ export type NotificationType =
   | "post_mention"
   | "comment_mention"
   | "user_follow"
-  | "group_added";
+  | "group_added"
+  | "group_renamed"
+  | "group_icon"
+  | "group_admin"
+  | "group_admin_removed";
 
 const SENTENCE: Record<NotificationType, string> = {
   post_comment: "commented on your post",
@@ -25,6 +29,10 @@ const SENTENCE: Record<NotificationType, string> = {
   comment_mention: "mentioned you in a comment",
   user_follow: "started following you",
   group_added: "added you to a group",
+  group_renamed: "renamed a group",
+  group_icon: "changed a group's icon",
+  group_admin: "made you an admin",
+  group_admin_removed: "removed you as an admin",
 };
 
 /** Likes and follows can be toggled: they update the earlier row instead of piling up. */
@@ -37,6 +45,8 @@ interface Notice {
   postId?: string | null;
   commentId?: string | null;
   conversationId?: string | null;
+  /** Says what happened more precisely than the type's usual sentence; follows the actor's name. */
+  sentence?: string;
 }
 
 export function notify(notice: Notice): void {
@@ -50,6 +60,7 @@ async function create({
   postId = null,
   commentId = null,
   conversationId = null,
+  sentence,
 }: Notice) {
   if (actorId === recipientId) return;
   const actor = await prisma.user.findUnique({
@@ -57,7 +68,7 @@ async function create({
     select: { username: true },
   });
   if (!actor) return;
-  const content = `${actor.username} ${SENTENCE[type]}`;
+  const content = `${actor.username} ${sentence ?? SENTENCE[type]}`;
 
   if (ONCE.includes(type)) {
     const earlier = await prisma.notification.findFirst({
