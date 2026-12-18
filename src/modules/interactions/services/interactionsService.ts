@@ -1,4 +1,5 @@
 import { canSee, visibleAuthor } from "../../../utils/privacy";
+import { screen, screenReportedPost } from "../../ai/moderation";
 import { contexts } from "../../notifications/context";
 import { prisma } from "../../../config/prisma";
 import { notify, notifyMentions } from "../../notifications/notify";
@@ -181,6 +182,8 @@ export class InteractionsService {
         },
       },
     });
+
+    screen({ type: "comment", id: comment.id, userId, text: content, imageUrl: comment.imageUrl });
 
     // Update post comment count
     await prisma.post.update({
@@ -495,6 +498,8 @@ export class InteractionsService {
         status: "pending",
       },
     });
+    // The moderators' queue gets it with the automatic check's opinion beside the reporter's reason.
+    screenReportedPost(postId, reason).catch(() => {});
   }
 
   async getNotifications(options: GetNotificationsOptions) {

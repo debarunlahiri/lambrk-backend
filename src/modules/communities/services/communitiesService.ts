@@ -4,6 +4,7 @@ import fs from "fs";
 import path from "path";
 import sharp from "sharp";
 import { saveUpload, UPLOAD_DIR } from "../../../config/storage";
+import { embedQuery, indexCommunity, nearest } from "../../ai/embeddings";
 
 interface CreateCommunityData {
   creatorId: string;
@@ -91,6 +92,7 @@ export class CommunitiesService {
       },
     });
 
+    indexCommunity(community.id).catch(() => {});
     return toResponse(community, creatorId);
   }
 
@@ -158,6 +160,7 @@ export class CommunitiesService {
       },
     });
 
+    indexCommunity(community.id).catch(() => {});
     return toResponse(community, userId);
   }
 
@@ -234,6 +237,12 @@ export class CommunitiesService {
         { displayName: { contains: search, mode: "insensitive" } },
         { description: { contains: search, mode: "insensitive" } },
       ];
+      // Also those that mean the same ("cricket" finds a community about IPL), when the AI is set up.
+      if (!cursor) {
+        const q = await embedQuery(search);
+        const close = q ? await nearest("community", q, 10, 0.7) : [];
+        if (close.length) where.OR.push({ id: { in: close.map((c) => c.id) } });
+      }
     }
 
     let orderBy: any = { createdAt: "desc" };
@@ -273,6 +282,20 @@ export class CommunitiesService {
       nextCursor,
       hasMore,
     };
+  }
+
+  /** These communities, in the order given, shaped like the list. */
+  async byIds(ids: string[], viewerId?: string) {
+    if (!ids.length) return [];
+    const rows = await prisma.community.findMany({
+      where: { id: { in: ids } },
+      include: {
+        creator: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+        ...membershipInclude(viewerId),
+      },
+    });
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    return ids.flatMap((id) => (byId.has(id) ? [toResponse(byId.get(id)!, viewerId)] : []));
   }
 
   async joinCommunity(communityId: string, userId: string) {

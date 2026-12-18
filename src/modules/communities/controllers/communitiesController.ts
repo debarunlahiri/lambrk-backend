@@ -2,6 +2,7 @@ import { Response } from "express";
 import { apiError } from "../../../utils/apiError";
 import { CommunitiesService } from "../services/communitiesService";
 import { AuthenticatedRequest } from "../../../middleware/authenticate";
+import { recommendCommunities } from "../../ai/recommendations";
 
 const communitiesService = new CommunitiesService();
 
@@ -267,5 +268,21 @@ export const leaveCommunity = async (
   } catch (error: any) {
     const { status, message } = apiError(error, 500, "Failed to leave community");
     res.status(status).json({ success: false, error: message });
+  }
+};
+
+/** Communities the signed-in user might like, from what they post, upvote, comment on and have joined. */
+export const recommendedCommunities = async (
+  req: AuthenticatedRequest,
+  res: Response,
+): Promise<void> => {
+  try {
+    const userId = req.user!.userId;
+    const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? "10"), 10) || 10, 1), 30);
+    const ids = await recommendCommunities(userId, limit);
+    res.status(200).json({ success: true, data: { communities: await communitiesService.byIds(ids, userId) } });
+  } catch (error: any) {
+    const e = apiError(error, 500, "Failed to find communities");
+    res.status(e.status).json({ success: false, error: e.message });
   }
 };

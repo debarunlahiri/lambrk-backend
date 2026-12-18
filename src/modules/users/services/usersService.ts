@@ -4,6 +4,7 @@ import sharp from "sharp";
 import { v4 as uuidv4 } from "uuid";
 import { saveUpload, UPLOAD_DIR } from "../../../config/storage";
 import { prisma } from "../../../config/prisma";
+import { AuthService } from "../../auth/services/authService";
 import { notify } from "../../notifications/notify";
 import { canSee, isBlocked, PRIVACY_FIELDS, privacySelect } from "../../../utils/privacy";
 
@@ -185,6 +186,7 @@ export class UsersService {
   async updateProfile(
     userId: string,
     input: {
+      username?: unknown;
       displayName?: unknown;
       bio?: unknown;
       location?: unknown;
@@ -205,9 +207,33 @@ export class UsersService {
         throw fail(400, "That website address is not valid");
       }
     }
+    // A new username: same rules as at sign-up, unique ignoring case. Sending the current one changes nothing.
+    let username: string | undefined;
+    const wanted = clean(input.username, 30);
+    if (wanted) {
+      const me = await prisma.user.findUnique({ where: { id: userId }, select: { username: true } });
+      if (!me) throw fail(404, "User not found");
+      if (wanted !== me.username) {
+        if (!AuthService.USERNAME_RE.test(wanted)) {
+          throw fail(400, "Use 3-30 letters, numbers or underscores for your username");
+        }
+        const sameName = wanted.toLowerCase() === me.username.toLowerCase();
+        if (!sameName) {
+          const taken = await prisma.user.findFirst({
+            where: { id: { not: userId }, username: { equals: wanted, mode: "insensitive" } },
+            select: { id: true },
+          });
+          if (taken || AuthService.RESERVED.has(wanted.toLowerCase())) {
+            throw fail(409, "That username is already taken");
+          }
+        }
+        username = wanted;
+      }
+    }
     return prisma.user.update({
       where: { id: userId },
       data: {
+        ...(username ? { username } : {}),
         displayName,
         bio: clean(input.bio, 160) || null,
         location: clean(input.location, 60) || null,

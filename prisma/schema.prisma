@@ -19,6 +19,11 @@ model User {
   password        String
   firebaseUid     String?   @unique @map("firebase_uid")
   email           String?
+  /// When the email was proved with a one-time code (or by Google). Null = not verified yet.
+  emailVerifiedAt DateTime? @map("email_verified_at")
+  /// Last moment an unverified account may still sign in. Null = not assigned yet (set on first start after deploy),
+  /// 1970 = new sign-up that must verify before its first login.
+  emailVerifyBy   DateTime? @map("email_verify_by")
   recoveryToken   String?   @unique @map("recovery_token")
   recoveryTokenHash String? @map("recovery_token_hash")
   karma           Int       @default(0)
@@ -63,6 +68,12 @@ model User {
   restrictionsMade  UserRestriction[]  @relation("RestrictionBy")
   restrictionsOn    UserRestriction[]  @relation("RestrictionOn")
   postFeedback      PostFeedback[]
+  emailOtps         EmailOtp[]
+  aiReplyUsage      AiReplyUsage[]
+  /// When the notifications screen was last opened: the badge counts unread ones newer than this.
+  notificationsSeenAt DateTime? @map("notifications_seen_at")
+  /// Turned off in Settings: no AI replies in chats, and notifications get the app's basic ones.
+  aiRepliesEnabled  Boolean   @default(true) @map("ai_replies_enabled")
   @@map("users")
 }
 
@@ -625,4 +636,117 @@ model ReelView {
   @@index([userId, updatedAt])
   @@index([postId])
   @@map("reel_views")
+}
+
+/// One emailed verification code. The code itself is never stored, only an HMAC of it; everything else about
+/// its life (who asked, from where, how often it was tried, whether the email went out) is kept for support/audit.
+model EmailOtp {
+  id             String    @id @default(uuid())
+  userId         String    @map("user_id")
+  /// Address the code was sent to (lowercase). For ADD_EMAIL / CHANGE_EMAIL this becomes the user's email once verified.
+  email          String
+  /// SIGNUP | LOGIN | RESEND | ADD_EMAIL | CHANGE_EMAIL
+  purpose        String
+  codeHash       String    @map("code_hash")
+  codeLength     Int       @default(6) @map("code_length")
+  /// PENDING | VERIFIED | EXPIRED | SUPERSEDED | LOCKED
+  status         String    @default("PENDING")
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(5) @map("max_attempts")
+  /// 1 for the first code of a verification, 2 for the first resend, ...
+  sequence       Int       @default(1)
+  expiresAt      DateTime  @map("expires_at")
+  verifiedAt     DateTime? @map("verified_at")
+  lockedAt       DateTime? @map("locked_at")
+  supersededAt   DateTime? @map("superseded_at")
+  /// QUEUED | SENT | FAILED
+  sendStatus     String    @default("QUEUED") @map("send_status")
+  sendAttempts   Int       @default(0) @map("send_attempts")
+  sentAt         DateTime? @map("sent_at")
+  lastSendError  String?   @map("last_send_error")
+  mailMessageId  String?   @map("mail_message_id")
+  requestIp      String?   @map("request_ip")
+  userAgent      String?   @map("user_agent")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  user     User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tries    EmailOtpAttempt[]
+
+  @@index([userId, status])
+  @@index([email, createdAt])
+  @@index([expiresAt])
+  @@map("email_otps")
+}
+
+/// Every time someone typed a code for an [EmailOtp], right or wrong.
+model EmailOtpAttempt {
+  id        String   @id @default(uuid())
+  otpId     String   @map("otp_id")
+  success   Boolean
+  /// WRONG_CODE | EXPIRED | LOCKED | OK
+  reason    String
+  ip        String?
+  userAgent String?  @map("user_agent")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  otp EmailOtp @relation(fields: [otpId], references: [id], onDelete: Cascade)
+
+  @@index([otpId])
+  @@map("email_otp_attempts")
+}
+
+/// How many AI-written suggested replies a user has been given in a calendar month (UTC). Capped in code.
+model AiReplyUsage {
+  userId String
+  month  String // "2026-12"
+  used   Int    @default(0)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, month])
+  @@map("ai_reply_usage")
+}
+
+/// A text's meaning as numbers, for search by meaning and for recommendations. Vectors from different models
+/// cannot be compared, so the model is kept and only matching rows are used.
+model Embedding {
+  kind      String // post | community
+  targetId  String   @map("target_id")
+  model     String
+  /// Unit length; empty when the item had no text worth embedding.
+  vector    Float[]
+  textHash  String   @map("text_hash")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@id([kind, targetId])
+  @@index([kind, model])
+  @@map("embeddings")
+}
+
+/// Something the automatic checks think an admin should look at. Nothing is removed automatically.
+model ModerationFlag {
+  id         String    @id @default(uuid())
+  /// post | comment | story | message | chat_report
+  targetType String    @map("target_type")
+  targetId   String    @map("target_id")
+  /// The author, or the person reported.
+  userId     String?   @map("user_id")
+  /// hate | harassment | nudity | sexual | violence | self_harm | spam | scam | repeated | other
+  categories String[]
+  severity   String    @default("low") // low | medium | high
+  reason     String
+  /// rules | ai | rules+ai, plus "report" when a person reported it too.
+  source     String
+  excerpt    String?
+  mediaUrl   String?   @map("media_url")
+  /// open | dismissed | removed
+  status     String    @default("open")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  reviewedAt DateTime? @map("reviewed_at")
+  reviewedBy String?   @map("reviewed_by")
+
+  @@unique([targetType, targetId])
+  @@index([status, createdAt])
+  @@index([userId])
+  @@map("moderation_flags")
 }

@@ -1,10 +1,25 @@
 import { Request, Response } from "express";
 import { apiError } from "../../../utils/apiError";
 import { AuthService } from "../services/authService";
+import { contextOf, isValidEmail, normalizeEmail } from "../services/emailVerificationService";
 
 const authService = new AuthService();
 
-/** Web registration accepts a chosen password; mobile /signup keeps generated credentials. */
+/** Error reply that also carries the machine-readable bits the apps act on (code, attemptsLeft, ...). */
+const fail = (res: Response, error: any, status: number, fallback: string) => {
+  const failure = apiError(error, status, fallback);
+  const extra: Record<string, unknown> = {};
+  for (const key of ["code", "data", "attemptsLeft", "retryAfterSeconds"]) {
+    if (error && error[key] !== undefined) extra[key] = error[key];
+  }
+  if (typeof extra.retryAfterSeconds === "number") res.setHeader("Retry-After", String(extra.retryAfterSeconds));
+  res.status(failure.status).json({ success: false, error: failure.message, ...extra });
+};
+
+/**
+ * Registration with an email and a password. Nobody is signed in by it: a six-digit code is emailed, and
+ * POST /verify-email with that code finishes the sign-up.
+ */
 export const registerAccount = async (
   req: Request,
   res: Response,
@@ -27,11 +42,7 @@ export const registerAccount = async (
       });
       return;
     }
-    if (
-      typeof email !== "string" ||
-      email.trim().length > 254 ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
-    ) {
+    if (typeof email !== "string" || !isValidEmail(normalizeEmail(email))) {
       res.status(400).json({ success: false, error: "Enter a valid email address" });
       return;
     }
@@ -40,18 +51,105 @@ export const registerAccount = async (
       return;
     }
 
-    const { password: _password, recoveryTokenQR: _qr, ...data } =
-      await authService.createAnonymousAccount(username, {
-        displayName,
-        email,
-        password,
-      });
+    const data = await authService.registerWithEmail(
+      { username, email, password, displayName },
+      contextOf(req),
+    );
 
-    res.status(201).json({ success: true, data });
+    res.status(201).json({
+      success: true,
+      message: "We sent a verification code to your email.",
+      data,
+    });
   } catch (error: any) {
-    const failure = apiError(error, 500, "Failed to create account");
-    res.status(failure.status).json({ success: false, error: failure.message });
+    fail(res, error, 500, "Failed to create account");
   }
+};
+
+export const verifyEmail = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { identifier, username, email, code } = req.body;
+    const who = identifier ?? username ?? email;
+    if (typeof who !== "string" || !who.trim() || typeof code !== "string") {
+      res.status(400).json({ success: false, error: "Account and code are required" });
+      return;
+    }
+    const data = await authService.verifyEmailCode(who, code, contextOf(req));
+    res.json({ success: true, message: "Email verified", data });
+  } catch (error: any) {
+    fail(res, error, 400, "Could not verify the code");
+  }
+};
+
+export const resendEmailCode = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { identifier, username, email } = req.body;
+    const who = identifier ?? username ?? email;
+    if (typeof who !== "string" || !who.trim()) {
+      res.status(400).json({ success: false, error: "Account is required" });
+      return;
+    }
+    const data = await authService.resendCode(who, contextOf(req));
+    res.json({ success: true, message: "If that account needs verifying, a new code is on its way.", data });
+  } catch (error: any) {
+    fail(res, error, 400, "Could not send a code");
+  }
+};
+
+export const addEmailBeforeSignIn = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { identifier, username, password, email } = req.body;
+    const who = identifier ?? username;
+    if (typeof who !== "string" || typeof password !== "string" || typeof email !== "string") {
+      res.status(400).json({ success: false, error: "Account, password and email are required" });
+      return;
+    }
+    const data = await authService.addEmailBeforeSignIn(who, password, email, contextOf(req));
+    res.json({ success: true, message: "We sent a verification code to your email.", data });
+  } catch (error: any) {
+    fail(res, error, 400, "Could not send a code");
+  }
+};
+
+/** Signed in: ask for a code for a new or existing address. */
+export const requestEmailCode = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = (req as any).user?.userId;
+    const email = req.body?.email;
+    if (email !== undefined && typeof email !== "string") {
+      res.status(400).json({ success: false, error: "Enter a valid email address" });
+      return;
+    }
+    const data = await authService.requestEmailCode(userId, email, contextOf(req));
+    res.json({ success: true, message: "We sent a verification code to your email.", data });
+  } catch (error: any) {
+    fail(res, error, 400, "Could not send a code");
+  }
+};
+
+/** Signed in: confirm the code. Replies with the refreshed profile. */
+export const confirmEmailCode = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const userId = (req as any).user?.userId;
+    const code = req.body?.code;
+    if (typeof code !== "string") {
+      res.status(400).json({ success: false, error: "Code is required" });
+      return;
+    }
+    const user = await authService.confirmEmailCode(userId, code, contextOf(req));
+    res.json({ success: true, message: "Email verified", data: { user } });
+  } catch (error: any) {
+    fail(res, error, 400, "Could not verify the code");
+  }
+};
+
+/** Anonymous, generated-credential accounts are gone: every account has a verified email. */
+export const signupDisabled = (_req: Request, res: Response): void => {
+  res.status(410).json({
+    success: false,
+    error: "Create your account with an email address instead.",
+    code: "EMAIL_REQUIRED",
+  });
 };
 
 export const createAnonymousAccount = async (
@@ -81,17 +179,18 @@ export const createAnonymousAccount = async (
 
 export const login = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { username, password, rememberMe } = req.body;
+    const { identifier, username, email, password, rememberMe } = req.body;
+    const who = identifier ?? username ?? email;
 
-    if (!username || !password) {
+    if (typeof who !== "string" || !who.trim() || typeof password !== "string" || !password) {
       res.status(400).json({
         success: false,
-        error: "Username and password are required",
+        error: "Username or email, and password are required",
       });
       return;
     }
 
-    const result = await authService.login(username, password, rememberMe);
+    const result = await authService.login(who, password, rememberMe, contextOf(req));
 
     res.status(200).json({
       success: true,
@@ -99,10 +198,7 @@ export const login = async (req: Request, res: Response): Promise<void> => {
       data: result,
     });
   } catch (error: any) {
-    res.status(apiError(error, 401, "Login failed").status).json({
-      success: false,
-      error: apiError(error, 401, "Login failed").message,
-    });
+    fail(res, error, 401, "Login failed");
   }
 };
 

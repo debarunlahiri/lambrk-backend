@@ -1,4 +1,5 @@
 import { feedFilter, visibleAuthor } from "../../utils/privacy";
+import { embedQuery, nearest } from "../ai/embeddings";
 import { Router, Request, Response } from "express";
 import { prisma } from "../../config/prisma";
 import { apiError } from "../../utils/apiError";
@@ -46,6 +47,43 @@ router.get("/", optionalAuthenticate, async (req: Request, res: Response) => {
       mode: "insensitive" as const,
     };
 
+    const postInclude = {
+      user: { select: person },
+      extraMedia: { orderBy: { position: "asc" as const } },
+      community: {
+        select: { id: true, name: true, displayName: true, iconUrl: true },
+      },
+      votes: viewerId
+        ? { where: { userId: viewerId }, select: { voteType: true } }
+        : false,
+    } as const;
+    /** Posts whose words match, then posts that mean something close to the query (when the AI is set up). */
+    const searchPosts = async () => {
+      const base = {
+        isDeleted: false,
+        user: { AND: [{ isBanned: false }, visibleAuthor(viewerId)] },
+        ...(type === "all" ? {} : { isLoopMix: type === "loopmix" }),
+        AND: await feedFilter(viewerId),
+      };
+      const byWords = await prisma.post.findMany({
+        where: { ...base, OR: [{ caption: match }, { altText: match }] },
+        orderBy: { createdAt: "desc" },
+        take: 30,
+        include: postInclude,
+      });
+      const qv = await embedQuery(q);
+      const close = qv ? await nearest("post", qv, 20, 0.7) : [];
+      const wanted = close.filter((c) => !byWords.some((p) => p.id === c.id));
+      if (!wanted.length) return byWords;
+      const byMeaning = await prisma.post.findMany({
+        where: { ...base, id: { in: wanted.map((c) => c.id) } },
+        include: postInclude,
+      });
+      const order = new Map(wanted.map((c, i) => [c.id, i]));
+      byMeaning.sort((a, b) => order.get(a.id)! - order.get(b.id)!);
+      return [...byWords, ...byMeaning].slice(0, 40);
+    };
+
     const [users, posts, comments] = await Promise.all([
       wants("users")
         ? prisma.user.findMany({
@@ -58,34 +96,7 @@ router.get("/", optionalAuthenticate, async (req: Request, res: Response) => {
             take: 20,
           })
         : [],
-      wants("posts") || wants("loopmix")
-        ? prisma.post.findMany({
-            where: {
-              isDeleted: false,
-              user: { AND: [{ isBanned: false }, visibleAuthor(viewerId)] },
-              ...(type === "all" ? {} : { isLoopMix: type === "loopmix" }),
-              OR: [{ caption: match }, { altText: match }],
-              AND: await feedFilter(viewerId),
-            },
-            orderBy: { createdAt: "desc" },
-            take: 30,
-            include: {
-              user: { select: person },
-              extraMedia: { orderBy: { position: "asc" } },
-              community: {
-                select: {
-                  id: true,
-                  name: true,
-                  displayName: true,
-                  iconUrl: true,
-                },
-              },
-              votes: viewerId
-                ? { where: { userId: viewerId }, select: { voteType: true } }
-                : false,
-            },
-          })
-        : [],
+      wants("posts") || wants("loopmix") ? searchPosts() : [],
       wants("comments")
         ? prisma.comment.findMany({
             where: {

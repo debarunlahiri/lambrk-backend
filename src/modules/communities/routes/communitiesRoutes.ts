@@ -13,6 +13,7 @@ import {
   updateCommunity,
   uploadIcon,
   uploadBanner,
+  recommendedCommunities,
 } from "../controllers/communitiesController";
 import { authenticate, optionalAuthenticate } from "../../../middleware/authenticate";
 
@@ -36,6 +37,7 @@ const cleanup: import("express").RequestHandler = (req, res, next) => {
 };
 
 router.post("/", authenticate, createCommunity);
+router.get("/recommended", authenticate, recommendedCommunities);
 router.get("/:name", optionalAuthenticate, getCommunityByName);
 router.get("/", optionalAuthenticate, listCommunities);
 router.patch("/:id", authenticate, updateCommunity);

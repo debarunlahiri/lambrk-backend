@@ -229,10 +229,36 @@ const CACHE_MS = 60 * 60 * 1000;
 const CACHE_SIZE = 500;
 const cache = new Map<string, { at: number; value: Promise<LinkPreview | null> }>();
 
+/**
+ * Some sites refuse to be read by a server (a 403 for anything that is not a browser). The card is still shown, built
+ * from the address alone: the site's name, and the readable part of the path as the title.
+ */
+export function previewFromAddress(raw: string): LinkPreview | null {
+  const url = allowedUrl(raw);
+  if (!url) return null;
+  const site = url.hostname.replace(/^www\./, "");
+  const slug = url.pathname.split("/").filter(Boolean).pop() ?? "";
+  let words = "";
+  try {
+    words = decodeURIComponent(slug);
+  } catch {
+    words = slug;
+  }
+  words = words
+    .replace(/\.(html?|php|aspx?|cms)$/i, "")
+    .replace(/[-_+]+/g, " ")
+    .replace(/\s*\b\d{5,}\b\s*$/, "") // a trailing article number
+    .trim();
+  const title = words.length >= 8 ? words.charAt(0).toUpperCase() + words.slice(1) : site;
+  return { url: url.toString(), title: title.slice(0, 200), description: null, image: null, siteName: site };
+}
+
 export function linkPreview(raw: string): Promise<LinkPreview | null> {
   const hit = cache.get(raw);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
-  const value = fetchPreview(raw).catch(() => null);
+  const value = fetchPreview(raw)
+    .catch(() => null)
+    .then((found) => found ?? previewFromAddress(raw));
   cache.delete(raw);
   cache.set(raw, { at: Date.now(), value });
   if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value as string);

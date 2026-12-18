@@ -1,4 +1,5 @@
 import { canSee } from "../../utils/privacy";
+import { screen } from "../ai/moderation";
 import { Router, Request, Response } from "express";
 import multer from "multer";
 import fs from "fs";
@@ -250,6 +251,7 @@ router.post(
           expiresAt: true,
         },
       });
+      screen({ type: "story", id: story.id, userId: me, text: caption, imageUrl: mediaType === "IMAGE" ? story.mediaUrl : null });
       res.status(201).json({ success: true, data: { story } });
     } catch (e) {
       send(res, e);

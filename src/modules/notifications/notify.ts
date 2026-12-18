@@ -2,6 +2,7 @@ import { prisma } from "../../config/prisma";
 import { getFirebaseAdmin } from "../auth/config/firebase";
 import { chatData, contexts } from "./context";
 import { isSilenced } from "../../utils/privacy";
+import { emitToUser } from "../../realtime/socket";
 
 /**
  * Everything that tells someone "this happened": a row for the notifications screen and a push to their phone.
@@ -121,6 +122,7 @@ async function create({
       isRead: false,
     },
   });
+  emitToUser(recipientId, { t: "notif" });
   const about = (await contexts([row], recipientId)).get(row.id);
   await push(recipientId, {
     ...(messageId ? await chatData(messageId) : {}),

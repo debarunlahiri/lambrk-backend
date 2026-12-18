@@ -24,11 +24,35 @@ export const notificationRoutes = Router();
 notificationRoutes.get(
   "/unread-count",
   authenticate,
-  handle(async (req) => ({
-    count: await prisma.notification.count({
-      where: { userId: req.user!.userId, isRead: false },
-    }),
-  })),
+  handle(async (req) => {
+    // The badge counts what arrived since the notifications screen was last opened; the items stay unread.
+    const me = await prisma.user.findUnique({
+      where: { id: req.user!.userId },
+      select: { notificationsSeenAt: true },
+    });
+    return {
+      count: await prisma.notification.count({
+        where: {
+          userId: req.user!.userId,
+          isRead: false,
+          ...(me?.notificationsSeenAt ? { createdAt: { gt: me.notificationsSeenAt } } : {}),
+        },
+      }),
+    };
+  }),
+);
+
+/** The notifications screen was opened: the badge starts again from zero. Nothing is marked as read. */
+notificationRoutes.post(
+  "/seen",
+  authenticate,
+  handle(async (req) => {
+    await prisma.user.update({
+      where: { id: req.user!.userId },
+      data: { notificationsSeenAt: new Date() },
+    });
+    return { done: true };
+  }),
 );
 
 notificationRoutes.post(

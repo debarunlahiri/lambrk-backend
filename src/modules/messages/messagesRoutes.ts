@@ -1,3 +1,8 @@
+import { suggestReplies } from "../ai/suggestedReplies";
+import { aiUsage, chargeAiReply, hasAiReplies } from "../ai/replyQuota";
+import { screen, screenChatReport } from "../ai/moderation";
+import { catchUp, summaryLimiter } from "../ai/summaries";
+import { emitToConversation } from "../../realtime/socket";
 import { Router, Request, Response } from "express";
 import rateLimit from "express-rate-limit";
 import multer from "multer";
@@ -371,6 +376,11 @@ async function post(
     }),
   ]);
   pushMessage(message).catch((e) => console.error("Message push failed:", e));
+  emitToConversation(conversationId, { t: "chat" }).catch(() => {});
+  // Spam rules only: the same words or link sent again and again, or to many chats.
+  if (message.type === "TEXT" && message.content) {
+    screen({ type: "message", id: message.id, userId: senderId, text: message.content, rulesOnly: true, conversationId });
+  }
   return { message: presentMessage(message, [], senderId) };
 }
 
@@ -422,6 +432,29 @@ async function pushMessage(message: any) {
     (m) => !isMuted(m) && !mentioned.includes(m),
   );
   const data = await chatData(message.id);
+  // Quick replies in the message's own language. Only for words: photos, places and the like get the app's defaults.
+  let suggestions = "";
+  // Only people with AI replies left this month get them; the rest get the app's basic ones.
+  const withAi = new Set<string>();
+  if (message.type === "TEXT" && !message.isDeleted && message.content?.trim() && others.length) {
+    for (const m of others) if (await hasAiReplies(m.userId)) withAi.add(m.userId);
+  }
+  if (withAi.size) {
+    const recent = await prisma.message.findMany({
+      where: { conversationId: message.conversationId, id: { not: message.id }, type: "TEXT", isDeleted: false },
+      orderBy: { createdAt: "desc" },
+      take: 3,
+      select: { content: true },
+    });
+    const replies = await suggestReplies(
+      message.content,
+      recent.reverse().map((m) => m.content).filter(Boolean) as string[],
+    );
+    if (replies.length) {
+      suggestions = JSON.stringify(replies);
+      await Promise.all([...withAi].map((id) => chargeAiReply(id).catch(() => {})));
+    }
+  }
   // Muted or blocked people don't buzz the phone.
   const quiet = await prisma.userRestriction.findMany({
     where: {
@@ -440,6 +473,7 @@ async function pushMessage(message: any) {
         title: conversation.isGroup ? conversation.title || "Group" : sender,
         body: conversation.isGroup ? `${sender}: ${body}` : body,
         conversationId: message.conversationId,
+        ...(suggestions && withAi.has(m.userId) ? { suggestions } : {}),
       }),
     ),
   );
@@ -611,6 +645,36 @@ async function group(conversationId: string, userId: string) {
 const router = Router();
 router.use(authenticate);
 
+/**
+ * Tells the other members' apps to look again once any change to a chat has gone through: the app answers
+ * with the ordinary GET. Covers sending, editing, deleting, reacting, reading, typing and the group changes.
+ */
+const CHAT_PATH = /^\/([0-9a-f]{8}-[0-9a-f-]{27})(?:\/(\w+))?/i;
+const MESSAGE_PATH = /^\/messages\/([^/]+)/;
+router.use((req, res, next) => {
+  if (req.method === "GET") return next();
+  res.on("finish", () => {
+    if (res.statusCode >= 300) return;
+    const actor = (req as any).user?.userId as string | undefined;
+    const chat = CHAT_PATH.exec(req.path);
+    if (chat) {
+      // Sending goes through post(), which tells everyone itself (forwards land in other chats too).
+      if (req.method === "POST" && ["messages", "attachments", "location"].includes(chat[2] ?? "")) return;
+      const typingOnly = chat[2] === "typing";
+      emitToConversation(chat[1], { t: typingOnly ? "typing" : "chat" }, typingOnly ? actor : undefined).catch(() => {});
+      return;
+    }
+    const message = MESSAGE_PATH.exec(req.path);
+    if (message) {
+      prisma.message
+        .findUnique({ where: { id: message[1] }, select: { conversationId: true } })
+        .then((m) => m && emitToConversation(m.conversationId, { t: "chat" }))
+        .catch(() => {});
+    }
+  });
+  next();
+});
+
 // Sending and creating are limited per account so nobody can flood an inbox.
 const writeLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -649,6 +713,44 @@ const cleanupTemp: import("express").RequestHandler = (req, res, next) => {
   });
   next();
 };
+
+/** This month's AI suggested replies: used so far, the monthly limit, and when it starts over. */
+router.get(
+  "/ai-usage",
+  handle(async (req) => aiUsage(req.user!.userId)),
+);
+
+/** Turns AI suggested replies on or off for the signed-in user. */
+router.put(
+  "/ai-replies",
+  handle(async (req) => {
+    if (typeof req.body?.enabled !== "boolean") throw fail(400, "enabled must be true or false");
+    await prisma.user.update({ where: { id: req.user!.userId }, data: { aiRepliesEnabled: req.body.enabled } });
+    return aiUsage(req.user!.userId);
+  }),
+);
+
+/**
+ * Who is typing in each of my chats right now, for the inbox. Answered from memory; the database is only asked
+ * when somebody is typing somewhere.
+ */
+router.get(
+  "/typing",
+  handle(async (req) => {
+    const userId = req.user!.userId;
+    if (!typing.size) return { typing: {} };
+    const mine = await prisma.conversationMember.findMany({
+      where: { userId, conversationId: { in: [...typing.keys()] } },
+      select: { conversationId: true },
+    });
+    const out: Record<string, string[]> = {};
+    for (const { conversationId } of mine) {
+      const names = typingIn(conversationId, userId);
+      if (names.length) out[conversationId] = names;
+    }
+    return { typing: out };
+  }),
+);
 
 /** My conversations, newest activity first. A direct chat appears once something was said in it. */
 router.get(
@@ -1269,6 +1371,77 @@ router.post(
   }),
 );
 
+/** Replies already worked out, by the message they answer: opening the same chat again must not ask the AI again. */
+const replyCache = new Map<string, string[]>();
+/** How far back from now the chat counts as "the current conversation". */
+/** Past this many messages inside that stretch, no suggestions are offered. */
+const MAX_CHAT_MESSAGES = Number(process.env.MAX_CHAT_MESSAGES) || 200;
+const CHAT_CONTEXT_MINUTES = Number(process.env.CHAT_CONTEXT_MINUTES) || 30;
+
+/**
+ * Tap-to-send replies for the newest message of a one-to-one chat, written from this chat's last few messages only.
+ * Empty unless the newest message is words from the other person; never for groups.
+ */
+router.get(
+  "/:id/suggestions",
+  handle(async (req) => {
+    const userId = req.user!.userId;
+    const member = await prisma.conversationMember.findUnique({
+      where: { conversationId_userId: { conversationId: req.params.id, userId } },
+      select: { conversation: { select: { isGroup: true } } },
+    });
+    if (!member) throw fail(404, "Conversation not found");
+    if (member.conversation.isGroup) return { messageId: null, replies: [] };
+    // The current conversation: the last CHAT_CONTEXT_MINUTES, counted back from now.
+    const since = new Date(Date.now() - CHAT_CONTEXT_MINUTES * 60_000);
+    // A conversation that has run past MAX_CHAT_MESSAGES in that stretch is in full flow: no suggestions.
+    const inWindow = await prisma.message.count({
+      where: { conversationId: req.params.id, isDeleted: false, createdAt: { gte: since } },
+    });
+    if (inWindow > MAX_CHAT_MESSAGES) return { messageId: null, replies: [] };
+    const recent = await prisma.message.findMany({
+      where: { conversationId: req.params.id, isDeleted: false, createdAt: { gte: since } },
+      orderBy: { createdAt: "desc" },
+      take: 12,
+      select: { id: true, senderId: true, type: true, content: true },
+    });
+    const latest = recent[0];
+    // Nothing said in that stretch (the newest message is older): the chat has gone quiet, so no suggestions.
+    if (!latest) return { messageId: null, replies: [] };
+    if (latest.senderId === userId || latest.type !== "TEXT" || !latest.content.trim()) {
+      return { messageId: latest.id, replies: [] };
+    }
+    // Turned off in Settings: nothing is offered in the chat.
+    const usage = await aiUsage(userId);
+    if (!usage.enabled) return { messageId: latest.id, replies: [] };
+    const cached = replyCache.get(latest.id);
+    if (cached) return { messageId: latest.id, replies: cached };
+    // Out of AI replies for the month: the app shows its basic ones.
+    if (usage.used >= usage.limit) return { messageId: latest.id, replies: [], basic: true };
+    const earlier = recent
+      .slice(1)
+      .reverse()
+      .map((m) => `${m.senderId === userId ? "Me" : "Them"}: ${m.type === "TEXT" ? m.content : `[${m.type.toLowerCase()}]`}`);
+    const replies = await suggestReplies(latest.content, earlier);
+    if (replies.length) {
+      chargeAiReply(userId).catch(() => {});
+      if (replyCache.size > 500) replyCache.delete(replyCache.keys().next().value as string);
+      replyCache.set(latest.id, replies);
+    }
+    return { messageId: latest.id, replies };
+  }),
+);
+
+/**
+ * "What did I miss?": one line about the last [count] messages from other people (the app passes the unread count it
+ * had when the chat was opened). Nothing is returned for fewer than 8.
+ */
+router.get(
+  "/:id/catchup",
+  summaryLimiter,
+  handle(async (req) => catchUp(req.params.id, req.user!.userId, Number(req.query.count) || 0)),
+);
+
 /** Recent photos, GIFs, videos and documents, for the chat's details. */
 router.get(
   "/:id/media",
@@ -1486,11 +1659,12 @@ router.post(
       ? null
       : (conversation.members.find((m) => m.userId !== userId)?.userId ?? null);
     const key = { conversationId: conversation.id, reporterId: userId };
-    await prisma.conversationReport.upsert({
+    const filed = await prisma.conversationReport.upsert({
       where: { conversationId_reporterId: key },
       create: { ...key, reportedUserId, reason },
       update: { reason, status: "pending" },
     });
+    screenChatReport(filed.id, conversation.id, reportedUserId, reason).catch(() => {});
     return { reported: true };
   }),
 );

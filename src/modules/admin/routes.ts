@@ -150,4 +150,92 @@ router.delete('/files/:id', requireAdmin, h(async (req, res) => {
   res.json({ success: true, message: 'File deleted' });
 }));
 
+// ─── Moderation queue ───
+// Things the automatic checks (rules, then the AI) think a person should look at. Nothing is removed on its own.
+
+const toFlag = (f: any, authors: Map<string, any>) => ({
+  id: f.id,
+  targetType: f.targetType,
+  targetId: f.targetId,
+  author: f.userId ? (authors.get(f.userId) ?? null) : null,
+  categories: f.categories,
+  severity: f.severity,
+  reason: f.reason,
+  source: f.source,
+  excerpt: f.excerpt,
+  mediaUrl: f.mediaUrl,
+  status: f.status,
+  createdAt: f.createdAt,
+  reviewedAt: f.reviewedAt,
+});
+
+// GET /api/admin/moderation?status=open|dismissed|removed|all&type=&limit=&offset=
+router.get('/moderation', requireAdmin, h(async (req, res) => {
+  const limit = Math.min(Math.max(parseInt(String(req.query.limit || '50'), 10) || 50, 1), 200);
+  const offset = Math.max(parseInt(String(req.query.offset || '0'), 10) || 0, 0);
+  const status = String(req.query.status || 'open');
+  const type = String(req.query.type || '');
+  const where: any = {};
+  if (status !== 'all') where.status = status;
+  if (type) where.targetType = type;
+  const [rows, total, open] = await Promise.all([
+    prisma.moderationFlag.findMany({
+      where,
+      // The serious ones first, then the newest.
+      orderBy: [{ severity: 'asc' }, { createdAt: 'desc' }],
+      take: 400,
+    }),
+    prisma.moderationFlag.count({ where }),
+    prisma.moderationFlag.count({ where: { status: 'open' } }),
+  ]);
+  const weight: Record<string, number> = { high: 0, medium: 1, low: 2 };
+  rows.sort((a, b) => (weight[a.severity] ?? 3) - (weight[b.severity] ?? 3) || b.createdAt.getTime() - a.createdAt.getTime());
+  const page = rows.slice(offset, offset + limit);
+  const ids = [...new Set(page.map((f) => f.userId).filter(Boolean) as string[])];
+  const users = await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, username: true, displayName: true } });
+  const authors = new Map(users.map((u) => [u.id, u]));
+  res.json({ success: true, data: { flags: page.map((f) => toFlag(f, authors)), total, open } });
+}));
+
+// POST /api/admin/moderation/:id  { action: "dismiss" | "remove" | "reopen" }
+router.post('/moderation/:id', requireAdmin, h(async (req: AdminRequest, res) => {
+  if (!UUID_RE.test(req.params.id)) { res.status(404).json({ success: false, error: 'Flag not found' }); return; }
+  const flag = await prisma.moderationFlag.findUnique({ where: { id: req.params.id } });
+  if (!flag) { res.status(404).json({ success: false, error: 'Flag not found' }); return; }
+  const action = String(req.body?.action || '');
+  if (!['dismiss', 'remove', 'reopen'].includes(action)) {
+    res.status(400).json({ success: false, error: 'action must be dismiss, remove or reopen' });
+    return;
+  }
+  if (action === 'remove') {
+    // Removing is a person's decision, made here. A chat report has no single item to remove.
+    const now = new Date();
+    switch (flag.targetType) {
+      case 'post':
+        await prisma.post.updateMany({ where: { id: flag.targetId }, data: { isDeleted: true, deletedAt: now } });
+        break;
+      case 'comment':
+        await prisma.comment.updateMany({ where: { id: flag.targetId }, data: { isDeleted: true, deletedAt: now } });
+        break;
+      case 'story':
+        await prisma.story.deleteMany({ where: { id: flag.targetId } });
+        break;
+      case 'message':
+        await prisma.message.updateMany({ where: { id: flag.targetId }, data: { isDeleted: true } });
+        break;
+      default:
+        res.status(400).json({ success: false, error: 'Nothing to remove for this kind of flag; dismiss it instead' });
+        return;
+    }
+  }
+  const updated = await prisma.moderationFlag.update({
+    where: { id: flag.id },
+    data:
+      action === 'reopen'
+        ? { status: 'open', reviewedAt: null, reviewedBy: null }
+        : { status: action === 'remove' ? 'removed' : 'dismissed', reviewedAt: new Date(), reviewedBy: req.admin!.adminId },
+  });
+  res.json({ success: true, data: { id: updated.id, status: updated.status } });
+}));
+
 export default router;

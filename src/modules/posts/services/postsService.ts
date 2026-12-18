@@ -1,4 +1,6 @@
 import { feedFilter, visibleAuthor } from "../../../utils/privacy";
+import { screen } from "../../ai/moderation";
+import { indexPost } from "../../ai/embeddings";
 import { prisma } from "../../../config/prisma";
 import { notifyMentions } from "../../notifications/notify";
 import sharp from "sharp";
@@ -247,6 +249,9 @@ export class PostsService {
       actorId: userId,
       postId: post.id,
     });
+    // After the response: look at it for the moderators' queue, and file it for search by meaning.
+    screen({ type: "post", id: post.id, userId, text: [caption, altText].filter(Boolean).join("\n"), imageUrl: post.imageUrl });
+    indexPost(post.id).catch(() => {});
     return post;
   }
 

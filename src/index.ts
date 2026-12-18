@@ -8,6 +8,7 @@ import { apiError } from './utils/apiError';
 import { UPLOAD_DIR } from './config/storage';
 import { rateLimiting } from './middleware/rateLimiter';
 import authRoutes from './modules/auth/routes/authRoutes';
+import { prepareEmailVerification } from './modules/auth/services/emailVerificationService';
 import postsRoutes from './modules/posts/routes/postsRoutes';
 import communitiesRoutes from './modules/communities/routes/communitiesRoutes';
 import interactionsRoutes from './modules/interactions/routes/interactionsRoutes';
@@ -20,6 +21,9 @@ import placesRoutes from './modules/places/placesRoutes';
 import { notificationRoutes, deviceRoutes } from './modules/notifications/routes';
 import adminRoutes from './modules/admin/routes';
 import { initAdmin } from './modules/admin/seed';
+import { attachSocket } from './realtime/socket';
+import summariesRoutes from './modules/ai/summaries';
+import { startEmbeddingBackfill } from './modules/ai/embeddings';
 
 // Small-server tuning: libvips keeps a big operation cache and one worker thread per core by default.
 // One thread + no cache keeps image processing from spiking RAM/CPU on a 512 MB box.
@@ -87,6 +91,7 @@ app.use('/api/users', usersRoutes);
 app.use('/api/stories', storiesRoutes);
 app.use('/api/conversations', messagesRoutes);
 app.use('/api/search', searchRoutes);
+app.use('/api/ai', summariesRoutes);
 app.use('/api/places', placesRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/devices', deviceRoutes);
@@ -117,8 +122,12 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 const server = app.listen(PORT, () => {
   console.log(`Lambrk API running on http://localhost:${PORT}  (db: ${(process.env.DATABASE_URL || '').replace(/\/\/[^@]*@/, '//').split('?')[0]})`);
   startStoryCleanup();
+  prepareEmailVerification().catch((e) => console.error('Email verification setup failed:', e));
+  setInterval(() => prepareEmailVerification().catch(() => {}), 6 * 60 * 60 * 1000).unref();
+  startEmbeddingBackfill();
   initAdmin().catch((e) => console.error('Admin account setup failed:', e));
 });
+attachSocket(server);
 // Slow mobile connections uploading up to 100 MB videos need more than Node's 5-minute default.
 server.requestTimeout = 10 * 60 * 1000;
 server.keepAliveTimeout = 65_000;

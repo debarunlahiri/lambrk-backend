@@ -1,6 +1,5 @@
 import { Router } from "express";
 import {
-  createAnonymousAccount,
   registerAccount,
   login,
   logout,
@@ -11,13 +10,24 @@ import {
   refreshToken,
   googleSignIn,
   checkUsername,
+  verifyEmail,
+  resendEmailCode,
+  requestEmailCode,
+  confirmEmailCode,
+  signupDisabled,
+  addEmailBeforeSignIn,
 } from "../controllers/authController";
 import { authenticate } from "../../../middleware/authenticate";
 
 const router = Router();
 
 router.get("/username-available", checkUsername);
-router.post("/signup", createAnonymousAccount);
+router.post("/signup", signupDisabled);
+router.post("/verify-email", verifyEmail);
+router.post("/resend-code", resendEmailCode);
+router.post("/add-email", addEmailBeforeSignIn);
+router.post("/email/request-code", authenticate, requestEmailCode);
+router.post("/email/verify", authenticate, confirmEmailCode);
 router.post("/register", registerAccount);
 router.post("/login", login);
 router.post("/google", googleSignIn);

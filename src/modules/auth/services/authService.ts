@@ -13,11 +13,24 @@ import {
 } from "../utils/crypto";
 import QRCode from "qrcode";
 import { getFirebaseAdmin } from "../config/firebase";
+import {
+  emailVerification,
+  isValidEmail,
+  maskEmail,
+  normalizeEmail,
+  verificationState,
+  NO_GRACE,
+  RequestContext,
+  graceEndsAt as graceEndsAtFromNow,
+} from "./emailVerificationService";
+
+const httpError = (status: number, message: string, extra: Record<string, unknown> = {}) =>
+  Object.assign(new Error(message), { status, ...extra });
 
 export class AuthService {
   /** Usernames: 3-30 letters, numbers or underscores; unique ignoring case. */
   static readonly USERNAME_RE = /^[A-Za-z0-9_]{3,30}$/;
-  private static readonly RESERVED = new Set([
+  static readonly RESERVED = new Set([
     "admin",
     "administrator",
     "root",
@@ -152,21 +165,187 @@ export class AuthService {
     };
   }
 
-  async login(username: string, password: string, rememberMe: boolean = false) {
+  /** Finds an account by username or, when [identifier] has an @, by email. */
+  private async findByIdentifier(identifier: string) {
+    const id = (identifier || "").trim();
+    if (!id) return null;
+    const select = {
+      id: true,
+      username: true,
+      displayName: true,
+      avatarUrl: true,
+      bio: true,
+      password: true,
+      karma: true,
+      createdAt: true,
+      isBanned: true,
+      email: true,
+      emailVerifiedAt: true,
+      emailVerifyBy: true,
+    } as const;
+    if (id.includes("@")) {
+      const matches = await prisma.user.findMany({
+        where: { email: { equals: id, mode: "insensitive" } },
+        select,
+        take: 2,
+      });
+      // Old accounts could share an address; signing in by email is only safe when it is unambiguous.
+      if (matches.length > 1) throw httpError(400, "More than one account uses that email. Sign in with your username.");
+      return matches[0] ?? null;
+    }
+    return (
+      (await prisma.user.findUnique({ where: { username: id }, select })) ??
+      (await prisma.user.findFirst({ where: { username: { equals: id, mode: "insensitive" } }, select }))
+    );
+  }
+
+  /**
+   * New account with an email. Nothing is signed in: a code goes to the address and the account is usable once it
+   * is entered. Registering again with the same email before verifying simply resumes the same pending account.
+   */
+  async registerWithEmail(
+    input: { username: string; email: string; password: string; displayName?: string },
+    ctx: RequestContext,
+  ) {
+    const username = input.username.trim();
+    const email = normalizeEmail(input.email);
+    if (!isValidEmail(email)) throw httpError(400, "Enter a valid email address");
+    if (!AuthService.USERNAME_RE.test(username)) {
+      throw httpError(400, "Use 3-30 letters, numbers or underscores for your username");
+    }
+    if (AuthService.RESERVED.has(username.toLowerCase())) throw httpError(409, "That username is already taken");
+
+    const isPending = (u: { emailVerifiedAt: Date | null; emailVerifyBy: Date | null }) =>
+      !u.emailVerifiedAt && u.emailVerifyBy?.getTime() === NO_GRACE.getTime();
+
+    const byEmail = await prisma.user.findFirst({
+      where: { email: { equals: email, mode: "insensitive" } },
+      select: { id: true, username: true, emailVerifiedAt: true, emailVerifyBy: true },
+    });
+    if (byEmail && !isPending(byEmail)) {
+      throw httpError(409, "That email is already registered. Sign in instead.");
+    }
+    const byName = await prisma.user.findFirst({
+      where: { username: { equals: username, mode: "insensitive" } },
+      select: { id: true },
+    });
+    if (byName && byName.id !== byEmail?.id) throw httpError(409, "That username is already taken");
+
+    const displayName = input.displayName?.trim().slice(0, 50) || null;
+    const hashed = await hashPassword(input.password);
+    const select = { id: true, username: true, displayName: true } as const;
+    const user = byEmail
+      ? await prisma.user.update({
+          where: { id: byEmail.id },
+          data: { username, displayName, password: hashed },
+          select,
+        })
+      : await prisma.user.create({
+          data: {
+            username,
+            displayName,
+            email,
+            password: hashed,
+            recoveryTokenHash: hashRecoveryToken(generateRecoveryToken()),
+            emailVerifyBy: NO_GRACE,
+            karma: 0,
+          },
+          select,
+        });
+
+    const sent = await emailVerification.issue(user.id, email, "SIGNUP", ctx, user.displayName ?? user.username);
+    return { requiresVerification: true, username: user.username, ...sent };
+  }
+
+  /** The code for an unverified account, resent to the address it already has. Quiet about unknown accounts. */
+  async resendCode(identifier: string, ctx: RequestContext) {
+    const user = await this.findByIdentifier(identifier);
+    if (!user || user.emailVerifiedAt || !user.email) {
+      return { sent: false };
+    }
+    const sent = await emailVerification.issue(user.id, user.email, "RESEND", ctx, user.displayName ?? user.username);
+    return { sent: true, ...sent };
+  }
+
+  /**
+   * For an old account with no email that can no longer sign in: proves who they are with the password, then
+   * sends a code to the address they give.
+   */
+  async addEmailBeforeSignIn(identifier: string, password: string, rawEmail: string, ctx: RequestContext) {
+    const user = await this.findByIdentifier(identifier);
+    if (!user || !(await comparePassword(password, user.password!))) throw httpError(401, "Invalid credentials");
+    if (user.isBanned) throw httpError(403, "Account is banned");
+    if (user.emailVerifiedAt) throw httpError(400, "That account's email is already verified");
+    const email = normalizeEmail(rawEmail);
+    if (!isValidEmail(email)) throw httpError(400, "Enter a valid email address");
+    const owner = await prisma.user.findFirst({
+      where: { id: { not: user.id }, email: { equals: email, mode: "insensitive" } },
+      select: { id: true },
+    });
+    if (owner) throw httpError(409, "That email is already used by another account");
+    return emailVerification.issue(user.id, email, user.email ? "CHANGE_EMAIL" : "ADD_EMAIL", ctx, user.displayName ?? user.username);
+  }
+
+  /**
+   * Enters the code of an account that isn't signed in. A brand-new sign-up is signed in straight away; anyone
+   * else (an old account past its grace) is told it is verified and signs in again with their password.
+   */
+  async verifyEmailCode(identifier: string, code: string, ctx: RequestContext) {
+    const user = await this.findByIdentifier(identifier);
+    if (!user) throw httpError(400, "That code isn't right");
+    if (user.isBanned) throw httpError(403, "Account is banned");
+    const freshSignup = !user.emailVerifiedAt && user.emailVerifyBy?.getTime() === NO_GRACE.getTime();
+    await emailVerification.verify(user.id, code, ctx);
+    if (!freshSignup) return { verified: true };
+
+    const session = await this.startSession(user.id, user.username, false);
+    const { password: _p, isBanned: _b, emailVerifyBy: _v, emailVerifiedAt: _e, ...safe } = user;
+    return { verified: true, user: { ...safe, emailVerified: true }, ...session };
+  }
+
+  /** Signed-in: send a code to [email] (a new address, or the one on file when omitted). */
+  async requestEmailCode(userId: string, rawEmail: string | undefined, ctx: RequestContext) {
     const user = await prisma.user.findUnique({
-      where: { username },
-      select: {
-        id: true,
-        username: true,
-        displayName: true,
-        avatarUrl: true,
-        bio: true,
-        password: true,
-        karma: true,
-        createdAt: true,
-        isBanned: true,
+      where: { id: userId },
+      select: { id: true, username: true, displayName: true, email: true, emailVerifiedAt: true },
+    });
+    if (!user) throw httpError(404, "User not found");
+    const email = rawEmail ? normalizeEmail(rawEmail) : user.email ? normalizeEmail(user.email) : "";
+    if (!isValidEmail(email)) throw httpError(400, "Enter a valid email address");
+    if (user.emailVerifiedAt && user.email && normalizeEmail(user.email) === email) {
+      throw httpError(400, "That email is already verified");
+    }
+    const owner = await prisma.user.findFirst({
+      where: { id: { not: userId }, email: { equals: email, mode: "insensitive" } },
+      select: { id: true },
+    });
+    if (owner) throw httpError(409, "That email is already used by another account");
+    const purpose = !user.email ? "ADD_EMAIL" : normalizeEmail(user.email) === email ? "RESEND" : "CHANGE_EMAIL";
+    return emailVerification.issue(user.id, email, purpose, ctx, user.displayName ?? user.username);
+  }
+
+  /** Signed-in: enter the code from [requestEmailCode]. */
+  async confirmEmailCode(userId: string, code: string, ctx: RequestContext) {
+    await emailVerification.verify(userId, code, ctx);
+    return this.getProfile(userId);
+  }
+
+  private async startSession(userId: string, username: string, rememberMe: boolean) {
+    const accessToken = generateAccessToken({ userId, username });
+    const refreshToken = generateRefreshToken({ userId, username });
+    await prisma.refreshToken.create({
+      data: {
+        token: refreshToken,
+        userId,
+        expiresAt: new Date(Date.now() + (rememberMe ? 30 : 7) * 24 * 60 * 60 * 1000),
       },
     });
+    return { accessToken, refreshToken };
+  }
+
+  /** [identifier] is a username or an email address. */
+  async login(identifier: string, password: string, rememberMe: boolean = false, ctx?: RequestContext) {
+    const user = await this.findByIdentifier(identifier);
 
     if (!user) {
       throw new Error("Invalid credentials");
@@ -181,33 +360,32 @@ export class AuthService {
       throw new Error("Invalid credentials");
     }
 
-    const accessToken = generateAccessToken({
-      userId: user.id,
-      username: user.username,
-    });
-    const refreshToken = generateRefreshToken({
-      userId: user.id,
-      username: user.username,
-    });
+    // Only someone who knows the password learns that the email still needs verifying.
+    const verification = verificationState(user);
+    if (verification.blocked) {
+      let sent: Awaited<ReturnType<typeof emailVerification.issue>> | null = null;
+      if (user.email && ctx) {
+        sent = await emailVerification
+          .issue(user.id, user.email, "LOGIN", ctx, user.displayName ?? user.username)
+          .catch(() => null);
+      }
+      throw httpError(
+        403,
+        user.email ? "Verify your email to sign in. We sent you a code." : "Add and verify an email address to keep using your account.",
+        {
+          code: "EMAIL_NOT_VERIFIED",
+          data: { username: user.username, email: user.email ? maskEmail(user.email) : null, hasEmail: !!user.email, codeSent: !!sent, ...sent },
+        },
+      );
+    }
 
-    const expiresAt = rememberMe
-      ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) // 30 days
-      : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
-
-    await prisma.refreshToken.create({
-      data: {
-        token: refreshToken,
-        userId: user.id,
-        expiresAt,
-      },
-    });
-
-    const { password: _, ...userWithoutPassword } = user;
+    const session = await this.startSession(user.id, user.username, rememberMe);
+    const { password: _, emailVerifiedAt: _a, emailVerifyBy: _b, email: _c, ...rest } = user;
 
     return {
-      user: userWithoutPassword,
-      accessToken,
-      refreshToken,
+      user: { ...rest, email: user.email, emailVerified: verification.verified },
+      ...session,
+      emailVerification: verification,
     };
   }
 
@@ -267,6 +445,9 @@ export class AuthService {
           password: await hashPassword(generateRandomPassword()),
           firebaseUid: decoded.uid,
           email: decoded.email ?? null,
+          // Google has already checked the address.
+          emailVerifiedAt: decoded.email && decoded.email_verified ? new Date() : null,
+          emailVerifyBy: decoded.email && decoded.email_verified ? null : graceEndsAtFromNow(),
           karma: 0,
         },
         select,
@@ -486,6 +667,9 @@ export class AuthService {
         createdAt: true,
         isBanned: true,
         recoveryTokenHash: true,
+        email: true,
+        emailVerifiedAt: true,
+        emailVerifyBy: true,
       },
     });
 
@@ -493,10 +677,16 @@ export class AuthService {
       throw new Error("User not found");
     }
 
-    const { recoveryTokenHash, ...userProfile } = user as typeof user & {
+    const { recoveryTokenHash, emailVerifiedAt, emailVerifyBy, ...userProfile } = user as typeof user & {
       recoveryTokenHash?: string | null;
     };
-    return { ...userProfile, hasRecoveryToken: !!recoveryTokenHash };
+    const verification = verificationState({ email: user.email, emailVerifiedAt, emailVerifyBy });
+    return {
+      ...userProfile,
+      hasRecoveryToken: !!recoveryTokenHash,
+      emailVerified: verification.verified,
+      emailVerification: verification,
+    };
   }
 
   async refreshAccessToken(refreshToken: string) {
@@ -517,21 +707,27 @@ export class AuthService {
 
     const tokenUser = await prisma.user.findUnique({
       where: { id: tokenRecord.userId },
-      select: { isBanned: true },
+      select: { isBanned: true, email: true, emailVerifiedAt: true, emailVerifyBy: true },
     });
     if (!tokenUser || tokenUser.isBanned) {
       throw new Error("Account is banned");
     }
+    // Out of grace without a verified email: the session ends here and the next sign-in asks for the code.
+    if (verificationState(tokenUser).blocked) {
+      await prisma.refreshToken.delete({ where: { id: tokenRecord.id } });
+      throw httpError(401, "Verify your email to keep signing in", { code: "EMAIL_NOT_VERIFIED" });
+    }
 
     const user = await this.getProfile(tokenRecord.userId);
     const decoded = verifyRefreshToken(refreshToken);
+    // The name on the account now, not the one the old token was issued with (it can be changed).
     const newAccessToken = generateAccessToken({
       userId: decoded.userId,
-      username: decoded.username,
+      username: user.username,
     });
     const newRefreshToken = generateRefreshToken({
       userId: decoded.userId,
-      username: decoded.username,
+      username: user.username,
     });
 
     await prisma.refreshToken.delete({
