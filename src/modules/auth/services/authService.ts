@@ -246,7 +246,6 @@ export class AuthService {
             displayName,
             email,
             password: hashed,
-            recoveryTokenHash: hashRecoveryToken(generateRecoveryToken()),
             emailVerifyBy: NO_GRACE,
             karma: 0,
           },
