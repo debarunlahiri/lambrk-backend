@@ -1,5 +1,5 @@
 import { suggestReplies } from "../ai/suggestedReplies";
-import { aiUsage, chargeAiReply, hasAiReplies } from "../ai/replyQuota";
+import { aiFeatureOn, aiUsage, chargeAiReply, hasAiReplies, isAiFeature, setAiFeature } from "../ai/replyQuota";
 import { screen, screenChatReport } from "../ai/moderation";
 import { catchUp, summaryLimiter } from "../ai/summaries";
 import { emitToConversation } from "../../realtime/socket";
@@ -730,6 +730,18 @@ router.put(
   }),
 );
 
+/** Turns one of the other AI features (summaries, catch-up, search, recommendations) on or off. */
+router.put(
+  "/ai-features",
+  handle(async (req) => {
+    const { feature, enabled } = req.body ?? {};
+    if (!isAiFeature(feature)) throw fail(400, "Unknown AI feature");
+    if (typeof enabled !== "boolean") throw fail(400, "enabled must be true or false");
+    await setAiFeature(req.user!.userId, feature, enabled);
+    return aiUsage(req.user!.userId);
+  }),
+);
+
 /**
  * Who is typing in each of my chats right now, for the inbox. Answered from memory; the database is only asked
  * when somebody is typing somewhere.
@@ -1439,7 +1451,10 @@ router.get(
 router.get(
   "/:id/catchup",
   summaryLimiter,
-  handle(async (req) => catchUp(req.params.id, req.user!.userId, Number(req.query.count) || 0)),
+  handle(async (req) => {
+    if (!(await aiFeatureOn(req.user!.userId, "catchup"))) return { count: 0, summary: null };
+    return catchUp(req.params.id, req.user!.userId, Number(req.query.count) || 0);
+  }),
 );
 
 /** Recent photos, GIFs, videos and documents, for the chat's details. */

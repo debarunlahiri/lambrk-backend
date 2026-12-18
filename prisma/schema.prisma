@@ -74,6 +74,11 @@ model User {
   notificationsSeenAt DateTime? @map("notifications_seen_at")
   /// Turned off in Settings: no AI replies in chats, and notifications get the app's basic ones.
   aiRepliesEnabled  Boolean   @default(true) @map("ai_replies_enabled")
+  /// The other AI features, each switched in Settings > AI features.
+  aiSummariesEnabled       Boolean @default(true) @map("ai_summaries_enabled")
+  aiCatchupEnabled         Boolean @default(true) @map("ai_catchup_enabled")
+  aiSearchEnabled          Boolean @default(true) @map("ai_search_enabled")
+  aiRecommendationsEnabled Boolean @default(true) @map("ai_recommendations_enabled")
   @@map("users")
 }
 

@@ -1,3 +1,4 @@
+import { aiFeatureOn } from "./replyQuota";
 import { Router, Request, Response } from "express";
 import rateLimit from "express-rate-limit";
 import { prisma } from "../../config/prisma";
@@ -108,7 +109,10 @@ const router = Router();
 
 router.get("/posts/:id/summary", authenticate, summaryLimiter, async (req: Request, res: Response) => {
   try {
-    const data = await summarizePost(req.params.id, (req as AuthenticatedRequest).user!.userId);
+    const userId = (req as AuthenticatedRequest).user!.userId;
+    const data = (await aiFeatureOn(userId, "summaries"))
+      ? await summarizePost(req.params.id, userId)
+      : { summary: null };
     res.json({ success: true, data });
   } catch (e: any) {
     const err = apiError(e);

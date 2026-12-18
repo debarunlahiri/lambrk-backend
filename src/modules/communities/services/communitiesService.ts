@@ -1,3 +1,4 @@
+import { aiFeatureOn } from "../../ai/replyQuota";
 import { prisma } from "../../../config/prisma";
 import { v4 as uuidv4 } from "uuid";
 import fs from "fs";
@@ -238,7 +239,7 @@ export class CommunitiesService {
         { description: { contains: search, mode: "insensitive" } },
       ];
       // Also those that mean the same ("cricket" finds a community about IPL), when the AI is set up.
-      if (!cursor) {
+      if (!cursor && (await aiFeatureOn(viewerId, "search"))) {
         const q = await embedQuery(search);
         const close = q ? await nearest("community", q, 10, 0.7) : [];
         if (close.length) where.OR.push({ id: { in: close.map((c) => c.id) } });

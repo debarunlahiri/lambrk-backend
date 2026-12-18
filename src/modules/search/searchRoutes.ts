@@ -1,3 +1,4 @@
+import { aiFeatureOn } from "../ai/replyQuota";
 import { feedFilter, visibleAuthor } from "../../utils/privacy";
 import { embedQuery, nearest } from "../ai/embeddings";
 import { Router, Request, Response } from "express";
@@ -71,7 +72,7 @@ router.get("/", optionalAuthenticate, async (req: Request, res: Response) => {
         take: 30,
         include: postInclude,
       });
-      const qv = await embedQuery(q);
+      const qv = (await aiFeatureOn(viewerId, "search")) ? await embedQuery(q) : null;
       const close = qv ? await nearest("post", qv, 20, 0.7) : [];
       const wanted = close.filter((c) => !byWords.some((p) => p.id === c.id));
       if (!wanted.length) return byWords;

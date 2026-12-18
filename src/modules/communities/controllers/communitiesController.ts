@@ -1,3 +1,4 @@
+import { aiFeatureOn } from "../../ai/replyQuota";
 import { Response } from "express";
 import { apiError } from "../../../utils/apiError";
 import { CommunitiesService } from "../services/communitiesService";
@@ -279,7 +280,8 @@ export const recommendedCommunities = async (
   try {
     const userId = req.user!.userId;
     const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? "10"), 10) || 10, 1), 30);
-    const ids = await recommendCommunities(userId, limit);
+    // Switched off: nothing is picked, and the app shows the popular communities instead.
+    const ids = (await aiFeatureOn(userId, "recommendations")) ? await recommendCommunities(userId, limit) : [];
     res.status(200).json({ success: true, data: { communities: await communitiesService.byIds(ids, userId) } });
   } catch (error: any) {
     const e = apiError(error, 500, "Failed to find communities");
