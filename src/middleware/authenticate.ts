@@ -9,6 +9,9 @@ export interface AuthenticatedRequest extends Request {
   };
 }
 
+/** The app says when nobody is looking at it (a push being fetched, a live location): that isn't being online. */
+const inBackground = (req: Request) => req.headers['x-background'] === '1';
+
 export const authenticate = (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) {
@@ -18,7 +21,7 @@ export const authenticate = (req: AuthenticatedRequest, res: Response, next: Nex
   try {
     const decoded = verifyAccessToken(header.substring(7));
     req.user = { userId: decoded.userId, username: decoded.username };
-    seen(decoded.userId);
+    if (!inBackground(req)) seen(decoded.userId);
     next();
   } catch {
     res.status(401).json({ success: false, error: 'Invalid or expired token' });
@@ -32,7 +35,7 @@ export const optionalAuthenticate = (req: AuthenticatedRequest, _res: Response, 
     try {
       const decoded = verifyAccessToken(header.substring(7));
       req.user = { userId: decoded.userId, username: decoded.username };
-      seen(decoded.userId);
+      if (!inBackground(req)) seen(decoded.userId);
     } catch {
       // invalid/expired token: treat as anonymous
     }

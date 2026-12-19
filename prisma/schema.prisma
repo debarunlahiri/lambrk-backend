@@ -36,6 +36,16 @@ model User {
   dateOfBirthSetAt DateTime? @map("date_of_birth_set_at")
   /// Last signed-in request; drives "online" and "last seen" in chats.
   lastSeenAt      DateTime? @map("last_seen_at")
+  /// Private, only ever counted in creators' audience totals: chosen by the person (gender, region), or the
+  /// country their phone says it is in.
+  gender          String?
+  region          String?
+  country         String?
+  /// EVERYONE | FOLLOWERS | MUTUALS | CLOSE_FRIENDS; see utils/storyAccess.ts.
+  storyAudience   String    @default("EVERYONE") @map("story_audience")
+  closeFriends    CloseFriend[] @relation("CloseFriendOwner")
+  closeFriendOf   CloseFriend[] @relation("CloseFriendMember")
+  groupBlocks     GroupBlock[]
 
   // Privacy settings.
   privateAccount       Boolean @default(false) @map("private_account")
@@ -89,6 +99,7 @@ model User {
   securityCodesB   SecurityCode[]    @relation("SecurityCodeB")
   videoWatches     VideoWatch[]
   linkEvents       LinkEvent[]
+  postViews        PostView[]
   @@map("users")
 }
 
@@ -183,6 +194,8 @@ model Post {
   extraMedia    PostMedia[]
   feedback      PostFeedback[]
   reelViews     ReelView[]
+  seenBy        PostView[]
+  days          PostDaily[]
 
   @@index([communityId, createdAt])
   @@index([userId, createdAt])
@@ -448,6 +461,7 @@ model Conversation {
   messages     Message[]
   removalVotes CreatorRemovalVote[]
   joinRequests GroupJoinRequest[]
+  blockedBy    GroupBlock[]
 
   @@index([lastMessageAt])
   @@index([communityId])
@@ -972,4 +986,56 @@ model LinkEvent {
   @@index([targetType, targetId, createdAt])
   @@index([ownerId, createdAt])
   @@map("link_events")
+}
+
+/// That someone has seen a post, and where they first did; for its creator's totals.
+model PostView {
+  postId   String   @map("post_id")
+  userId   String   @map("user_id")
+  post     Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// HOME, PROFILE, SEARCH, …
+  source   String
+  views    Int      @default(1)
+  viewedAt DateTime @map("viewed_at")
+
+  @@id([postId, userId])
+  @@index([userId])
+  @@map("post_views")
+}
+
+/// Views day by day for posts that aren't ordinary videos (those have VideoDaily).
+model PostDaily {
+  postId String   @map("post_id")
+  post   Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  day    DateTime @db.Date
+  views  Int      @default(0)
+
+  @@id([postId, day])
+  @@map("post_daily")
+}
+
+/// People someone has put on their close friends list. Only the owner ever sees the list.
+model CloseFriend {
+  userId    String   @map("user_id")
+  friendId  String   @map("friend_id")
+  user      User     @relation("CloseFriendOwner", fields: [userId], references: [id], onDelete: Cascade)
+  friend    User     @relation("CloseFriendMember", fields: [friendId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@id([userId, friendId])
+  @@index([friendId])
+  @@map("close_friends")
+}
+
+/// A group someone blocked when reporting it: nobody can add them back to it.
+model GroupBlock {
+  conversationId String       @map("conversation_id")
+  userId         String       @map("user_id")
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  @@id([conversationId, userId])
+  @@map("group_blocks")
 }

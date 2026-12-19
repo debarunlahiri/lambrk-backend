@@ -2,12 +2,14 @@ import type { Server } from "http";
 import { WebSocketServer, WebSocket } from "ws";
 import { prisma } from "../config/prisma";
 import { verifyAccessToken } from "../modules/auth/utils/crypto";
+import { arrived, isConnected, left } from "../utils/presence";
 
 /**
  * One socket per signed-in app. Mostly "look again" nudges:
  *   { t: "chat", c }    something changed in chat c (new, edited, deleted, seen, reacted)
  *   { t: "typing", c }  someone started or stopped typing in chat c
  *   { t: "notif" }      a new notification for this user
+ *   { t: "presence" }   someone in one of their chats came online or left
  * The app answers a nudge with the ordinary REST call, so access rules stay in one place.
  * Live locations travel on the socket itself, both ways:
  *   app:    { t: "loc", m, latitude, longitude, speed } or { t: "loc", m, content } when encrypted
@@ -15,6 +17,22 @@ import { verifyAccessToken } from "../modules/auth/utils/crypto";
  * Clients are kept in this process's memory (the API is a single process).
  */
 const clients = new Map<string, Set<WebSocket>>();
+
+/** A socket that drops and is back within this never counted as leaving. */
+const LEAVE_GRACE_MS = 5_000;
+
+/** Tells whoever shares a chat with [userId], and is connected, to look again. */
+async function announce(userId: string) {
+  const others = [...clients.keys()].filter((id) => id !== userId);
+  if (!others.length) return;
+  const rows = await prisma.conversationMember.findMany({
+    where: { userId: { in: others }, conversation: { members: { some: { userId } } } },
+    select: { userId: true },
+    distinct: ["userId"],
+  });
+  for (const r of rows) emitToUser(r.userId, { t: "presence" });
+}
+const tell = (userId: string) => announce(userId).catch((e) => console.error("Could not announce presence:", e));
 
 /** More than this from one socket in ten seconds is a runaway or an attack. */
 const MAX_PER_10S = 60;
@@ -46,6 +64,9 @@ export function attachSocket(server: Server) {
     if (mine.size >= 8) return socket.close(4429, "Too many connections");
     mine.add(socket);
     clients.set(userId, mine);
+    const wasAway = !isConnected(userId);
+    arrived(userId);
+    if (wasAway) tell(userId);
 
     let alive = true;
     socket.on("pong", () => (alive = true));
@@ -81,7 +102,13 @@ export function attachSocket(server: Server) {
     socket.on("close", () => {
       clearInterval(beat);
       mine.delete(socket);
-      if (!mine.size) clients.delete(userId);
+      if (mine.size || clients.get(userId) !== mine) return;
+      clients.delete(userId);
+      setTimeout(() => {
+        if (clients.has(userId)) return;
+        left(userId);
+        tell(userId);
+      }, LEAVE_GRACE_MS);
     });
     socket.on("error", () => socket.terminate());
     socket.send(JSON.stringify({ t: "hello" }));

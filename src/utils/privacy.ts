@@ -42,7 +42,7 @@ export async function isSilenced(userId: string, actorId: string): Promise<boole
   return !!(await prisma.userRestriction.findFirst({
     where: {
       OR: [
-        { userId, targetId: actorId, kind: { in: ["mute", "block"] } },
+        { userId, targetId: actorId, kind: { in: ["mute", "block", "restrict"] } },
         { userId: actorId, targetId: userId, kind: "block" },
       ],
     },

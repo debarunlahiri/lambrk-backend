@@ -177,7 +177,7 @@ Source: `src/modules/messages/messagesRoutes.ts`
 | GET | `/api/conversations/:id/catchup` | Yes | "What did I miss?": one line about the last [count] messages from other people (the app passes the unread count it had when the chat was opened). Nothing is returned for fewer than 8. |
 | GET | `/api/conversations/:id/media` | Yes | Recent photos, GIFs, videos and documents, for the chat's details. |
 | POST | `/api/conversations/:id/messages` | Yes |  |
-| POST | `/api/conversations/:id/attachments` | Yes | One photo, GIF, video or document per message, in the "file" field. |
+| POST | `/api/conversations/:id/attachments` | Yes | One photo, GIF, video or document per message, in the "file" field, with an optional caption in "content". |
 | POST | `/api/conversations/:id/location` | Yes | A place; with liveMinutes it keeps moving with the sender until that time is up. |
 | POST | `/api/conversations/:id/read` | Yes |  |
 | POST | `/api/conversations/:id/mute` | Yes |  |
@@ -303,8 +303,33 @@ Source: `src/modules/admin/routes.ts`
 ## Chat request fields
 
 - `POST /api/conversations/:id/messages`: `content`, optional `replyTo`, `forwardCount`.
-- `POST /api/conversations/:id/attachments`: multipart `file`, optional `forwardCount`; encrypted chats also `content`.
+- `POST /api/conversations/:id/attachments`: multipart `file`, optional `forwardCount` and `content` (the caption; in encrypted chats the sealed message, which holds it).
 - `POST /api/conversations/:id/location`: `latitude` and `longitude`, or `content` when encrypted; optional `liveMinutes` (15, 60, 480), `forwardCount`.
 - `PATCH /api/conversations/messages/:messageId/location`: coordinates, or `content` when the share is encrypted. 410 once ended.
 - The same move over `/ws`: send `{ "t": "loc", "m": messageId, "latitude", "longitude", "speed" }` (or `content`); the answer is `{ "t": "loc-ack", "m", "ok" }`. Everyone in the chat receives `{ "t": "loc", "c", "m", "s": senderId, ..., "at" }`. At most 60 messages per 10 seconds per socket.
+- Presence: an account is online while it has a socket open, and offline 5 seconds after the last one closes; connected accounts sharing a chat receive `{ "t": "presence" }`. Clients without a socket are online for 90 seconds after a request. Requests sent with `X-Background: 1` don't count.
 - `POST /api/conversations/messages/:messageId/forward`: `conversationIds` (1 to 10; 1 after five forwards). 409 if encryption is involved.
+
+## Analytics
+
+| Method | Path | Auth | What |
+|---|---|---|---|
+| POST | `/api/analytics/views` | Yes | `{ country, views: [{ postId, source }] }`, up to 50: posts that were on screen. One view per person per post per half hour; your own don't count. |
+| GET | `/api/analytics` | Yes | Totals for my posts: views, viewers, daily series, audience, and each post. |
+| GET | `/api/analytics/posts/:id` | Yes | The same for one of my posts. |
+| GET, PUT | `/api/analytics/about` | Yes | My optional `gender` (WOMAN, MAN, NONBINARY) and `region`, used only in creators' totals. |
+
+Age, gender, country and region are returned only when at least 5 people have watched, and groups under 3 are folded into "OTHER". Who watched is never returned.
+
+## Story audience, restrict and account reports
+
+| Method | Path | What |
+|---|---|---|
+| GET, PUT | `/api/stories/settings` | `audience`: EVERYONE, FOLLOWERS, MUTUALS or CLOSE_FRIENDS. GET also returns my `closeFriends`. |
+| PUT | `/api/stories/close-friends/:userId` | `{ on }`: add to or remove from my close friends. |
+| PUT | `/api/users/:id/restriction` | `kind` may also be `restrict`: no notifications from them, and their comments on my posts show only to them and me. |
+| POST | `/api/users/:id/report` | `{ reason }`: queues the account for a moderator. |
+
+Profiles include `hasStory` and `storyUnseen`, true only when the viewer may watch.
+
+`POST /api/conversations/:id/report` takes `block: true` for a group: nobody can add you back to it. Asking to join it again lifts the block.

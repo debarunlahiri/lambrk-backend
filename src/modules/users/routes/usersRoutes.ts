@@ -21,6 +21,7 @@ import {
   getFollowRequests,
   answerFollowRequest,
   restrict,
+  reportUser,
   getRestrictions,
 } from "../controllers/usersController";
 
@@ -46,6 +47,7 @@ const cleanup: import("express").RequestHandler = (req, res, next) => {
 router.patch("/me", authenticate, updateMe);
 router.get("/me/restrictions", authenticate, getRestrictions);
 router.put("/:id/restriction", authenticate, restrict);
+router.post("/:id/report", authenticate, reportUser);
 router.get("/me/privacy", authenticate, getPrivacy);
 router.patch("/me/privacy", authenticate, updatePrivacy);
 router.get("/me/follow-requests", authenticate, getFollowRequests);

@@ -1,3 +1,6 @@
+import { prisma } from "../../../config/prisma";
+import { screen } from "../../ai/moderation";
+import { CHILD_SAFETY, fileChildSafetyReport } from "../../safety/report";
 import { Request, Response } from "express";
 import { apiError } from "../../../utils/apiError";
 import { UsersService } from "../services/usersService";
@@ -87,6 +90,19 @@ export const restrict = handle(async (req) => {
   if (typeof req.body?.on !== "boolean")
     throw Object.assign(new Error("Say whether to turn it on"), { status: 400 });
   await users.restrict(req.user!.userId, req.params.id, String(req.body.kind ?? ""), req.body.on);
+  return { done: true };
+});
+/** A report of an account itself, queued for a moderator. */
+export const reportUser = handle(async (req) => {
+  const reason = String(req.body?.reason ?? "").trim().slice(0, 200);
+  if (!reason) throw Object.assign(new Error("Say why you are reporting them"), { status: 400 });
+  const target = await prisma.user.findUnique({ where: { id: req.params.id }, select: { id: true, username: true, displayName: true, bio: true } });
+  if (!target || target.id === req.user!.userId) throw Object.assign(new Error("User not found"), { status: 404 });
+  if (CHILD_SAFETY.test(reason)) {
+    await fileChildSafetyReport({ reporterId: req.user!.userId, targetType: "user", targetId: target.id, reportedUserId: target.id, details: reason });
+  } else {
+    screen({ type: "user", id: target.id, userId: target.id, text: [target.username, target.displayName, target.bio].filter(Boolean).join("\n"), reportReason: reason });
+  }
   return { done: true };
 });
 export const getRestrictions = handle((req) =>

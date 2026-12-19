@@ -231,7 +231,14 @@ export class InteractionsService {
     }
 
     const comments = await prisma.comment.findMany({
-      where: { postId, user: visibleAuthor(userId) },
+      // Comments from someone the post's owner restricted are seen only by their writer and the owner.
+      where: {
+        postId,
+        user: visibleAuthor(userId),
+        ...(userId === post.userId
+          ? {}
+          : { OR: [{ userId: userId ?? "" }, { user: { restrictionsOn: { none: { userId: post.userId, kind: "restrict" } } } }] }),
+      },
       orderBy,
       take: limit + 1,
       cursor: cursor ? { id: cursor } : undefined,

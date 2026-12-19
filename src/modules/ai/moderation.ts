@@ -12,7 +12,7 @@ import { aiConfigured, aiJson, AiPart } from "./provider";
  * Two layers: plain rules (scam wording, link shorteners, the same text again and again), which cost nothing and run
  * on everything; and the AI, which reads the text (and the picture) for hate, harassment, nudity, violence and the like.
  */
-export type TargetType = "post" | "comment" | "story" | "message" | "chat_report";
+export type TargetType = "post" | "comment" | "story" | "message" | "chat_report" | "user";
 
 export interface Item {
   type: TargetType;
@@ -217,7 +217,14 @@ export function screen(item: Item) {
 }
 
 /** A reported chat: the reason, plus what the reported person (or, in a group, everyone) said last. */
-export async function screenChatReport(reportId: string, conversationId: string, reportedUserId: string | null, reason: string) {
+export async function screenChatReport(
+  reportId: string,
+  conversationId: string,
+  reportedUserId: string | null,
+  reason: string,
+  /** What the reporter's phone opened and sent, for a chat the server can't read. */
+  evidence?: string | null,
+) {
   const messages = await prisma.message.findMany({
     where: { conversationId, type: "TEXT", isDeleted: false, ...(reportedUserId ? { senderId: reportedUserId } : {}) },
     orderBy: { createdAt: "desc" },
@@ -228,7 +235,7 @@ export async function screenChatReport(reportId: string, conversationId: string,
     type: "chat_report",
     id: reportId,
     userId: reportedUserId,
-    text: messages.reverse().map((m) => `- ${m.content}`).join("\n"),
+    text: evidence || messages.reverse().map((m) => `- ${m.content}`).join("\n"),
     reportReason: reason,
   });
 }

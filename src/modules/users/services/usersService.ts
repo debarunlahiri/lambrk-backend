@@ -1,4 +1,5 @@
 import fs from "fs";
+import { canViewStories } from "../../../utils/storyAccess";
 import path from "path";
 import sharp from "sharp";
 import { v4 as uuidv4 } from "uuid";
@@ -23,6 +24,16 @@ const userSelect = {
 
 const fail = (status: number, message: string) =>
   Object.assign(new Error(message), { status });
+
+/** Whether [authorId] has a story [viewerId] may watch, and one they haven't yet. */
+async function storyState(authorId: string, viewerId?: string) {
+  if (!viewerId || !(await canViewStories(authorId, viewerId))) return { hasStory: false, storyUnseen: false };
+  const stories = await prisma.story.findMany({
+    where: { userId: authorId, expiresAt: { gt: new Date() } },
+    select: { views: { where: { viewerId }, select: { id: true } } },
+  });
+  return { hasStory: stories.length > 0, storyUnseen: stories.some((s) => !s.views.length) };
+}
 
 export class UsersService {
   /** Public profile with counts. postCount matches the profile grid (LoopMix clips are not in it). */
@@ -76,6 +87,8 @@ export class UsersService {
       followerCount: isMe || !hideFollowerCount ? followerCount : null,
       followingCount: isMe || !hideFollowingCount ? followingCount : null,
       isFollowedByMe: !!mine,
+      // Only when this viewer is allowed to watch them.
+      ...(await storyState(user.id, viewerId)),
       followRequested: requested,
       privateAccount,
       // Someone already following can still unfollow.
@@ -88,7 +101,7 @@ export class UsersService {
 
   /** Turns "hide", "mute" or "block" on or off for another account. */
   async restrict(userId: string, targetId: string, kind: string, on: boolean) {
-    if (!["hide", "mute", "block"].includes(kind)) throw fail(400, "Unknown action");
+    if (!["hide", "mute", "block", "restrict"].includes(kind)) throw fail(400, "Unknown action");
     if (userId === targetId) throw fail(400, "That's your own account");
     const target = await prisma.user.findUnique({ where: { id: targetId }, select: { id: true } });
     if (!target) throw fail(404, "User not found");

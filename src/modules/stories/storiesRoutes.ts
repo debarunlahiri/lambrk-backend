@@ -1,4 +1,5 @@
-import { canSee } from "../../utils/privacy";
+import { isBlocked } from "../../utils/privacy";
+import { canViewStories, STORY_AUDIENCES } from "../../utils/storyAccess";
 import { screen } from "../ai/moderation";
 import { Router, Request, Response } from "express";
 import multer from "multer";
@@ -69,6 +70,51 @@ const userSelect = {
 /** Active (not expired) stories only. */
 const live = () => ({ expiresAt: { gt: new Date() } });
 
+/** My story audience, and who is on my close friends list. */
+router.get("/settings", authenticate, async (req: Request, res: Response) => {
+  try {
+    const me = (req as AuthenticatedRequest).user!.userId;
+    const [user, friends] = await Promise.all([
+      prisma.user.findUnique({ where: { id: me }, select: { storyAudience: true } }),
+      prisma.closeFriend.findMany({ where: { userId: me }, orderBy: { createdAt: "desc" }, take: 500, select: { friend: { select: userSelect } } }),
+    ]);
+    res.json({ success: true, data: { audience: user?.storyAudience ?? "EVERYONE", closeFriends: friends.map((f) => f.friend) } });
+  } catch (e) {
+    send(res, e);
+  }
+});
+
+router.put("/settings", authenticate, async (req: Request, res: Response) => {
+  try {
+    const me = (req as AuthenticatedRequest).user!.userId;
+    const audience = STORY_AUDIENCES.find((a) => a === req.body?.audience);
+    if (!audience) throw fail(400, "Unknown audience");
+    await prisma.user.update({ where: { id: me }, data: { storyAudience: audience } });
+    res.json({ success: true, data: { audience } });
+  } catch (e) {
+    send(res, e);
+  }
+});
+
+router.put("/close-friends/:userId", authenticate, async (req: Request, res: Response) => {
+  try {
+    const me = (req as AuthenticatedRequest).user!.userId;
+    const friendId = req.params.userId;
+    const key = { userId: me, friendId };
+    if (req.body?.on === false) {
+      await prisma.closeFriend.deleteMany({ where: key });
+    } else {
+      if (friendId === me) throw fail(400, "That's your own account");
+      const friend = await prisma.user.findUnique({ where: { id: friendId }, select: { id: true } });
+      if (!friend || (await isBlocked(me, friendId))) throw fail(404, "User not found");
+      await prisma.closeFriend.upsert({ where: { userId_friendId: key }, create: key, update: {} });
+    }
+    res.json({ success: true, data: {} });
+  } catch (e) {
+    send(res, e);
+  }
+});
+
 /** Tray: me first, then people I follow who have an active story. Unseen ones come first. */
 router.get("/", authenticate, async (req: Request, res: Response) => {
   try {
@@ -84,7 +130,9 @@ router.get("/", authenticate, async (req: Request, res: Response) => {
       select: { targetId: true },
     });
     const left = new Set(quiet.map((q) => q.targetId));
-    const ids = [me, ...follows.map((f) => f.followingId).filter((id) => !left.has(id))];
+    const followed = follows.map((f) => f.followingId).filter((id) => !left.has(id));
+    const shown = await Promise.all(followed.map((id) => canViewStories(id, me)));
+    const ids = [me, ...followed.filter((_, i) => shown[i])];
     const stories = await prisma.story.findMany({
       where: { userId: { in: ids }, ...live() },
       orderBy: { createdAt: "asc" },
@@ -142,7 +190,7 @@ router.get(
   async (req: Request, res: Response) => {
     try {
       const me = (req as AuthenticatedRequest).user!.userId;
-      if (!(await canSee(req.params.userId, me)))
+      if (!(await canViewStories(req.params.userId, me)))
         throw fail(404, "This story is no longer available");
       const rows = await prisma.story.findMany({
         where: { userId: req.params.userId, ...live() },
@@ -266,7 +314,7 @@ router.post("/:id/view", authenticate, async (req: Request, res: Response) => {
       where: { id: req.params.id, ...live() },
       select: { id: true, userId: true },
     });
-    if (!story || !(await canSee(story.userId, me)))
+    if (!story || !(await canViewStories(story.userId, me)))
       throw fail(404, "This story is no longer available");
     await prisma.storyView.upsert({
       where: { storyId_viewerId: { storyId: story.id, viewerId: me } },

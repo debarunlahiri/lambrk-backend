@@ -398,7 +398,7 @@ async function post(
   pushMessage(message).catch((e) => console.error("Message push failed:", e));
   emitToConversation(conversationId, { t: "chat" }).catch(() => {});
   // Spam rules only: the same words or link sent again and again, or to many chats.
-  if (message.type === "TEXT" && message.content && !isEncrypted(message.content)) {
+  if (message.content && !isEncrypted(message.content)) {
     screen({ type: "message", id: message.id, userId: senderId, text: message.content, rulesOnly: true, conversationId });
   }
   return { message: presentMessage(message, [], senderId) };
@@ -479,7 +479,7 @@ async function pushMessage(message: any) {
   const quiet = await prisma.userRestriction.findMany({
     where: {
       targetId: message.senderId,
-      kind: { in: ["mute", "block"] },
+      kind: { in: ["mute", "block", "restrict"] },
       userId: { in: others.map((m) => m.userId) },
     },
     select: { userId: true },
@@ -1605,7 +1605,7 @@ router.post(
   }),
 );
 
-/** One photo, GIF, video or document per message, in the "file" field. */
+/** One photo, GIF, video or document per message, in the "file" field, with an optional caption in "content". */
 router.post(
   "/:id/attachments",
   writeLimiter,
@@ -1643,6 +1643,8 @@ router.post(
       }
     }
     if (!FILE_TYPES[file.mimetype]) throw fail(400, "That type of file can't be sent");
+    const caption = typeof req.body?.content === "string" ? req.body.content.trim() : "";
+    if (caption) checkLength(caption, false);
 
     // Multer reads names as latin1.
     const original = Buffer.from(file.originalname, "latin1")
@@ -1701,6 +1703,7 @@ router.post(
       return await post(conversation.id, userId, {
         ...carried(req.body?.forwardCount),
         type,
+        content: caption,
         filePath,
         mimeType,
         width,
@@ -1800,7 +1803,12 @@ router.post(
       create: { ...key, reportedUserId, reason },
       update: { reason, status: "pending" },
     });
-    screenChatReport(filed.id, conversation.id, reportedUserId, reason).catch(() => {});
+    const evidence = typeof req.body?.evidence === "string" ? req.body.evidence.slice(0, 8000) : null;
+    screenChatReport(filed.id, conversation.id, reportedUserId, reason, conversation.encrypted ? evidence : null).catch(() => {});
+    if (conversation.isGroup && req.body?.block === true) {
+      const block = { conversationId: conversation.id, userId };
+      await prisma.groupBlock.upsert({ where: { conversationId_userId: block }, create: block, update: {} });
+    }
     if (CHILD_SAFETY.test(reason)) {
       await fileChildSafetyReport({
         reporterId: userId,
@@ -1935,6 +1943,8 @@ router.post(
     if (!found?.isGroup || !found.communityId)
       throw fail(404, "Conversation not found");
     await joinedCommunity(found.communityId, userId);
+    // Asking to come back takes back an earlier block.
+    await prisma.groupBlock.deleteMany({ where: { conversationId: found.id, userId } });
     if (found.members.some((m) => m.userId === userId))
       return { requested: false };
     const key = { conversationId: found.id, userId };
@@ -2061,15 +2071,20 @@ router.post(
     const ids = (await findPeople(usernames))
       .map((p) => p.id)
       .filter((id) => !inGroup.has(id));
-    if (conversation.members.length + ids.length > MAX_MEMBERS)
+    const refused = new Set(
+      (await prisma.groupBlock.findMany({ where: { conversationId: conversation.id, userId: { in: ids } }, select: { userId: true } })).map((b) => b.userId),
+    );
+    if (refused.size && refused.size === ids.length) throw fail(403, "They can't be added to this group");
+    const wanted = ids.filter((id) => !refused.has(id));
+    if (conversation.members.length + wanted.length > MAX_MEMBERS)
       throw fail(400, `A group can have up to ${MAX_MEMBERS} people`);
 
-    if (ids.length) {
-      await requireConnected(userId, ids);
+    if (wanted.length) {
+      await requireConnected(userId, wanted);
       // What was said before they joined stays out of their history.
       const now = new Date();
       await prisma.conversationMember.createMany({
-        data: ids.map((id) => ({
+        data: wanted.map((id) => ({
           conversationId: conversation.id,
           userId: id,
           clearedAt: now,
@@ -2077,9 +2092,9 @@ router.post(
         skipDuplicates: true,
       });
       await prisma.groupJoinRequest.deleteMany({
-        where: { conversationId: conversation.id, userId: { in: ids } },
+        where: { conversationId: conversation.id, userId: { in: wanted } },
       });
-      ids.forEach((id) =>
+      wanted.forEach((id) =>
         notify({
           type: "group_added",
           actorId: userId,
