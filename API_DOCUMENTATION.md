@@ -1,3 +1,5 @@
+> **Outdated.** This describes an earlier design (separate services). Use [the API reference](docs/API.md), [encryption](docs/ENCRYPTION.md) and the [README](README.md).
+
 # Lambrk Backend API Documentation - Consolidated Reference
 
 > **📚 Primary Documentation**: This is a consolidated single-file reference. For better navigation and the most up-to-date documentation, please use the **[organized documentation by service](./docs/README.md)**.

@@ -98,6 +98,8 @@ main() {
     rollback "$previous" "$sha"
     die "The new version did not answer /health; the previous version was restored"
   fi
+  # Once ever, and only after the new version is up: nothing is deleted by a deploy that rolls back.
+  node scripts/e2ee-clear-old-chats.js || log "WARNING: old chats were not cleared; run 'node scripts/e2ee-clear-old-chats.js' by hand"
   log "Deployed ${sha:0:7}"
 }
 

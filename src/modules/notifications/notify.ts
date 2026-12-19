@@ -1,4 +1,5 @@
 import { prisma } from "../../config/prisma";
+import { getMessaging } from "firebase-admin/messaging";
 import { getFirebaseAdmin } from "../auth/config/firebase";
 import { chatData, contexts } from "./context";
 import { isSilenced } from "../../utils/privacy";
@@ -192,8 +193,7 @@ export async function push(
     });
     if (!devices.length) return;
     const tokens = devices.map((d) => d.token);
-    const result = await getFirebaseAdmin()
-      .messaging()
+    const result = await getMessaging(getFirebaseAdmin())
       .sendEachForMulticast({
         tokens,
         data: { ...data, userId },

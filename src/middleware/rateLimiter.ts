@@ -1,12 +1,17 @@
 import rateLimit from 'express-rate-limit';
 import type { Request, RequestHandler } from 'express';
+import { verifyAccessToken } from '../modules/auth/utils/crypto';
 
 /**
- * Rate limiting for the whole backend lives here (one process, one place). Reading — feeds, posts, comments, images, videos — is never limited.
- * Only three things are:
- *  - uploads (new posts / media files): UPLOAD_LIMIT per UPLOAD_WINDOW_MS, per account
- *  - place suggestions: PLACES_LIMIT per minute, per account (each one is a paid Google call)
- *  - failed sign-in attempts: brute-force protection, per IP; successful sign-ins don't count
+ * Rate limiting for the whole backend lives here (one process, one place). Each limit is per account when the
+ * token is genuine, otherwise per IP address:
+ *  - everything: a generous ceiling against floods (PER_MINUTE_USER / PER_MINUTE_IP)
+ *  - anything that changes something (post, comment, vote, follow, message): WRITE_LIMIT per minute
+ *  - uploads: UPLOAD_LIMIT per UPLOAD_WINDOW_MS
+ *  - sign-up and emailed codes: per IP, so accounts can't be made or mail sent in bulk
+ *  - failed sign-ins: brute-force protection, per IP
+ *  - place suggestions (each one is a paid Google call)
+ * A flood large enough to fill the network can't be stopped here; that needs a CDN or firewall in front.
  */
 
 const UPLOAD_WINDOW_MS = Number(process.env.UPLOAD_WINDOW_MS) || 60 * 60 * 1000; // 1 hour
@@ -14,16 +19,14 @@ const UPLOAD_LIMIT = Number(process.env.UPLOAD_LIMIT) || 60;
 const AUTH_WINDOW_MS = 15 * 60 * 1000;
 const AUTH_FAILED_LIMIT = Number(process.env.AUTH_FAILED_LIMIT) || 20;
 
-/** Account id from the bearer token (signature is checked by the services), else the client IP. */
+/** Account id from a token that really is ours, else the client IP: a made-up token buys no extra allowance. */
 const clientKey = (req: Request): string => {
   const auth = req.headers.authorization;
   if (auth?.startsWith('Bearer ')) {
     try {
-      const payload = JSON.parse(Buffer.from(auth.split('.')[1] || '', 'base64url').toString('utf8'));
-      const id = payload.userId || payload.sub || payload.id;
-      if (id) return `user:${id}`;
+      return `user:${verifyAccessToken(auth.substring(7)).userId}`;
     } catch {
-      /* malformed token: fall back to IP */
+      /* not ours, or expired: fall back to IP */
     }
   }
   return `ip:${req.ip}`;
@@ -64,14 +67,51 @@ export const placesLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+const limiter = (windowMs: number, max: number, message: string, perAccount = true) =>
+  rateLimit({
+    windowMs,
+    max,
+    keyGenerator: (req) => (perAccount ? clientKey(req as Request) : `ip:${req.ip}`),
+    handler: (req, res, next) => tooMany(message)(req as Request, res, next),
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
+const HOUR = 60 * 60 * 1000;
+const slowDown = "You're going a bit fast. Please wait a moment and try again.";
+
+// Signed-in people get their own allowance; many strangers can share one mobile-network address.
+const userFlood = limiter(60_000, Number(process.env.PER_MINUTE_USER) || 600, slowDown);
+const ipFlood = limiter(60_000, Number(process.env.PER_MINUTE_IP) || 900, slowDown, false);
+const writeLimit = limiter(60_000, Number(process.env.WRITE_LIMIT) || 120, slowDown);
+const signUpLimit = limiter(24 * HOUR, Number(process.env.SIGNUPS_PER_DAY) || 10, 'Too many new accounts from this network today. Please try again tomorrow.', false);
+const codeLimit = limiter(HOUR, Number(process.env.CODES_PER_HOUR) || 20, 'Too many codes requested. Please try again later.', false);
+
 const isUpload = (req: Request) =>
   req.method === 'POST' && (req.path === '/api/posts' || req.path === '/api/posts/' || req.path.startsWith('/api/media/upload'));
 
 const isSignIn = (req: Request) =>
   req.method === 'POST' && ['/api/auth/login', '/api/auth/recover', '/api/auth/google'].includes(req.path);
 
+const isSignUp = (req: Request) => req.method === 'POST' && req.path === '/api/auth/register';
+
+const isCode = (req: Request) =>
+  req.method === 'POST' &&
+  ['/api/auth/resend-code', '/api/auth/add-email', '/api/auth/email/request-code', '/api/auth/verify-email', '/api/auth/email/verify'].includes(req.path);
+
+/** Runs the limits that apply to a request, one after another; the first to object answers. */
 export const rateLimiting: RequestHandler = (req, res, next) => {
-  if (isUpload(req)) return uploadLimiter(req, res, next);
-  if (isSignIn(req)) return authLimiter(req, res, next);
-  return next();
+  // Uploaded files are streamed in slices, and health checks come from the server itself.
+  if (req.path.startsWith('/uploads') || req.path === '/health') return next();
+  const limits: RequestHandler[] = [clientKey(req).startsWith('user:') ? userFlood : ipFlood];
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) limits.push(writeLimit);
+  if (isUpload(req)) limits.push(uploadLimiter);
+  if (isSignIn(req)) limits.push(authLimiter);
+  if (isSignUp(req)) limits.push(signUpLimit);
+  if (isCode(req)) limits.push(codeLimit);
+  const run = (i: number): void => {
+    if (i === limits.length) return next();
+    limits[i](req, res, (error?: unknown) => (error ? next(error) : run(i + 1)));
+  };
+  run(0);
 };

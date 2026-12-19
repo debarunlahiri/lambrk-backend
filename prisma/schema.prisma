@@ -31,6 +31,9 @@ model User {
   updatedAt       DateTime  @updatedAt @map("updated_at")
   isBanned        Boolean   @default(false) @map("is_banned")
   banReason       String?   @map("ban_reason")
+  /// Private: only used to check the minimum age. Never part of a profile.
+  dateOfBirth      DateTime? @map("date_of_birth") @db.Date
+  dateOfBirthSetAt DateTime? @map("date_of_birth_set_at")
   /// Last signed-in request; drives "online" and "last seen" in chats.
   lastSeenAt      DateTime? @map("last_seen_at")
 
@@ -79,6 +82,13 @@ model User {
   aiCatchupEnabled         Boolean @default(true) @map("ai_catchup_enabled")
   aiSearchEnabled          Boolean @default(true) @map("ai_search_enabled")
   aiRecommendationsEnabled Boolean @default(true) @map("ai_recommendations_enabled")
+  crashReports    CrashReport[]
+  chatKey         ChatKey?
+  encryptionEvents EncryptionEvent[]
+  securityCodesA   SecurityCode[]    @relation("SecurityCodeA")
+  securityCodesB   SecurityCode[]    @relation("SecurityCodeB")
+  videoWatches     VideoWatch[]
+  linkEvents       LinkEvent[]
   @@map("users")
 }
 
@@ -110,6 +120,16 @@ model Community {
   @@map("communities")
 }
 
+/// The categories a video can be filed under. Edit the rows to change what the app offers.
+model VideoCategory {
+  id        String @id @default(uuid())
+  name      String @unique
+  sortOrder Int    @default(0) @map("sort_order")
+  posts     Post[]
+
+  @@map("video_categories")
+}
+
 model Post {
   id            String    @id @default(uuid())
   /// Image/GIF file, or the cover frame of a video post.
@@ -138,9 +158,23 @@ model Post {
   updatedAt     DateTime  @updatedAt @map("updated_at")
   isDeleted     Boolean   @default(false) @map("is_deleted")
   deletedAt     DateTime? @map("deleted_at")
+  /// The short name in share links; see utils/shortCode.ts.
+  shortCode     String?   @unique @map("short_code")
+  /// Given when uploading a video.
+  title         String?
+  categoryId    String?   @map("category_id")
+  /// Search words, shown under the description.
+  tags          String[]  @default([])
+  /// Counted by the server from real watching; see VideoWatch.
+  viewCount     Int       @default(0) @map("view_count")
+  videoWatches  VideoWatch[]
+  videoDays     VideoDaily[]
+  /// Without the leading #.
+  hashtags      String[]  @default([])
 
   user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   community     Community? @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  category      VideoCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   comments      Comment[]
   votes         Vote[]
   savedBy       SavedPost[]
@@ -399,6 +433,8 @@ model Conversation {
   iconUrl       String?  @map("icon_url")
   /// The two user ids of a one-to-one chat, sorted, so a pair only ever has one. Null for groups.
   directKey     String?  @unique @map("direct_key")
+  /// End-to-end encrypted unless turned off. In force once every member has a key.
+  encrypted     Boolean  @default(true)
   /// Empty once a group's creator has been voted out: nobody is protected after that.
   createdById   String   @map("created_by_id")
   createdAt     DateTime @default(now()) @map("created_at")
@@ -547,6 +583,8 @@ model Message {
   width          Int?
   height         Int?
   latitude       Float?
+  /// Metres a second, for a live location.
+  speed          Float?
   longitude      Float?
   /// A live location keeps moving until this time.
   liveUntil         DateTime? @map("live_until")
@@ -555,6 +593,8 @@ model Message {
   createdAt      DateTime @default(now()) @map("created_at")
   editedAt       DateTime? @map("edited_at")
   forwarded      Boolean  @default(false)
+  /// How many times it has been passed on to get here.
+  forwardCount   Int      @default(0) @map("forward_count")
   /// The message this one answers.
   replyToId      String?  @map("reply_to_id")
 
@@ -754,4 +794,182 @@ model ModerationFlag {
   @@index([status, createdAt])
   @@index([userId])
   @@map("moderation_flags")
+}
+
+/// Crashes (fatal) and unexpected errors the app recovered from, as the app reported them.
+model CrashReport {
+  id             String   @id @default(uuid())
+  userId         String?  @map("user_id")
+  user           User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fatal          Boolean
+  type           String
+  message        String
+  stackTrace     String   @map("stack_trace")
+  thread         String
+  screen         String?
+  installId      String   @map("install_id")
+  manufacturer   String
+  brand          String
+  model          String
+  device         String
+  androidVersion String   @map("android_version")
+  sdkInt         Int?     @map("sdk_int")
+  securityPatch  String?  @map("security_patch")
+  locale         String
+  network        String
+  screenSize     String   @map("screen_size")
+  freeMemoryMb   Int?     @map("free_memory_mb")
+  totalMemoryMb  Int?     @map("total_memory_mb")
+  freeStorageMb  Int?     @map("free_storage_mb")
+  appVersion     String   @map("app_version")
+  versionCode    Int?     @map("version_code")
+  buildType      String   @map("build_type")
+  occurredAt     DateTime @map("occurred_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([userId])
+  @@index([type])
+  @@map("crash_reports")
+}
+
+/// A person's public key for encrypted chats and, if they chose one, their PIN-locked private key.
+model ChatKey {
+  userId    String   @id @map("user_id")
+  publicKey String   @map("public_key")
+  backup    String?
+  /// Phone, Android and app version that last set the key.
+  device     String?
+  osVersion  String?  @map("os_version")
+  appVersion String?  @map("app_version")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("chat_keys")
+}
+
+/// One-time data changes that have been made, so a deploy never repeats them.
+model DataMigration {
+  name  String   @id
+  ranAt DateTime @default(now()) @map("ran_at")
+
+  @@map("data_migrations")
+}
+
+/// Everything that happened to someone's key or a chat's encryption. Never a private key, a PIN or a message.
+model EncryptionEvent {
+  id     String @id @default(uuid())
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// KEY_CREATED | KEY_REPLACED | BACKUP_SAVED | BACKUP_REMOVED | ENCRYPTION_ON | ENCRYPTION_OFF
+  type              String
+  conversationId    String?  @map("conversation_id")
+  publicKey         String?  @map("public_key")
+  previousPublicKey String?  @map("previous_public_key")
+  hasBackup         Boolean? @map("has_backup")
+  device            String?
+  osVersion         String?  @map("os_version")
+  appVersion        String?  @map("app_version")
+  ip                String?
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  @@index([userId, createdAt])
+  @@index([conversationId, createdAt])
+  @@map("encryption_events")
+}
+
+/// The number two people compare, for each pair who share a chat. Phones work out their own; this is the record.
+model SecurityCode {
+  userAId    String   @map("user_a_id")
+  userBId    String   @map("user_b_id")
+  userA      User     @relation("SecurityCodeA", fields: [userAId], references: [id], onDelete: Cascade)
+  userB      User     @relation("SecurityCodeB", fields: [userBId], references: [id], onDelete: Cascade)
+  code       String
+  publicKeyA String   @map("public_key_a")
+  publicKeyB String   @map("public_key_b")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@id([userAId, userBId])
+  @@map("security_codes")
+}
+
+/// Reports about the safety of children, kept apart so none is missed.
+model SafetyReport {
+  id             String    @id @default(uuid())
+  reporterId     String?   @map("reporter_id")
+  targetType     String    @map("target_type")
+  targetId       String?   @map("target_id")
+  reportedUserId String?   @map("reported_user_id")
+  details        String
+  evidence       String?
+  /// pending | reviewed | reported_to_police
+  status         String    @default("pending")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  reviewedAt     DateTime? @map("reviewed_at")
+
+  @@index([status, createdAt])
+  @@map("safety_reports")
+}
+
+/// One person's history with one video: where they stopped, and how much of it they watched.
+model VideoWatch {
+  userId     String    @map("user_id")
+  postId     String    @map("post_id")
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post       Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
+  /// Where to carry on from; 0 once finished.
+  positionMs Int       @default(0) @map("position_ms")
+  durationMs Int       @default(0) @map("duration_ms")
+  /// All watching ever, and in the current sitting.
+  watchedMs  Int       @default(0) @map("watched_ms")
+  sittingMs  Int       @default(0) @map("sitting_ms")
+  views      Int       @default(0)
+  /// The furthest point ever reached, for the retention chart.
+  maxPositionMs Int    @default(0) @map("max_position_ms")
+  viewedAt   DateTime? @map("viewed_at")
+  completed  Boolean   @default(false)
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @updatedAt @map("updated_at")
+
+  @@id([userId, postId])
+  @@index([postId])
+  @@map("video_watches")
+}
+
+/// A video's views and watch time day by day, for its creator's charts.
+model VideoDaily {
+  postId  String   @map("post_id")
+  post    Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  day     DateTime @db.Date
+  views   Int      @default(0)
+  watchMs Int      @default(0) @map("watch_ms")
+
+  @@id([postId, day])
+  @@map("video_daily")
+}
+
+/// Share links being shared (SHARE) and opened (OPEN).
+model LinkEvent {
+  id         String   @id @default(uuid())
+  kind       String
+  /// post | profile
+  targetType String   @map("target_type")
+  targetId   String   @map("target_id")
+  /// Whose post or profile it is.
+  ownerId    String   @map("owner_id")
+  link       String
+  /// Where it was shared to: copy, whatsapp, chat, …
+  channel    String?
+  /// android | web
+  source     String
+  /// Who did it, when signed in.
+  userId     String?  @map("user_id")
+  user       User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([targetType, targetId, createdAt])
+  @@index([ownerId, createdAt])
+  @@map("link_events")
 }

@@ -1,3 +1,5 @@
+> **Outdated.** This describes an earlier design (separate services). Use [the API reference](API.md), [encryption](ENCRYPTION.md) and the [README](../README.md).
+
 # Lambrk Backend API Documentation
 
 Welcome to the Lambrk Backend API documentation. This directory contains comprehensive API documentation organized by service.

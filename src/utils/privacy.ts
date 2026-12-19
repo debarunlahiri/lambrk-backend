@@ -7,8 +7,10 @@ import { prisma } from "../config/prisma";
  * Uploaded files have public addresses, so this hides where things are listed, not the files themselves.
  */
 export function visibleAuthor(viewerId?: string): Prisma.UserWhereInput {
-  if (!viewerId) return { privateAccount: false };
+  // A closed or banned account's posts are not listed to anyone.
+  if (!viewerId) return { privateAccount: false, isBanned: false };
   return {
+    isBanned: false,
     OR: [
       { privateAccount: false },
       { id: viewerId },

@@ -1,3 +1,5 @@
+import { newShortCode, SHORT_CODE } from "../../../utils/shortCode";
+import { bestScore, hotNow } from "./feedScores";
 import { feedFilter, visibleAuthor } from "../../../utils/privacy";
 import { screen } from "../../ai/moderation";
 import { indexPost } from "../../ai/embeddings";
@@ -24,6 +26,9 @@ interface CreatePostData {
   caption?: string | null;
   altText: string;
   communityId: string | null;
+  title?: string | null;
+  categoryId?: string | null;
+  tags?: string[];
 }
 
 interface FeedOptions {
@@ -105,7 +110,27 @@ async function saveExtras(
   return saved;
 }
 
+/** Put in the table the first time it is found empty; after that the table is what counts. */
+const DEFAULT_CATEGORIES = [
+  "Film & Animation", "Autos & Vehicles", "Music", "Pets & Animals", "Sports", "Travel & Events",
+  "Gaming", "People & Blogs", "Comedy", "Entertainment", "News & Politics", "Howto & Style",
+  "Education", "Science & Technology",
+];
+
 export class PostsService {
+  async getCategories() {
+    if ((await prisma.videoCategory.count()) === 0) {
+      await prisma.videoCategory.createMany({
+        data: DEFAULT_CATEGORIES.map((name, sortOrder) => ({ name, sortOrder })),
+        skipDuplicates: true,
+      });
+    }
+    return prisma.videoCategory.findMany({
+      orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+      select: { id: true, name: true },
+    });
+  }
+
   async createPost(data: CreatePostData) {
     const { userId, imageFile, videoFile, caption, altText, communityId } =
       data;
@@ -118,6 +143,13 @@ export class PostsService {
       if (community?.isRestricted && community.creatorId !== userId) {
         throw Object.assign(new Error("Only the community admin can post here"), { status: 403 });
       }
+    }
+
+    if (
+      data.categoryId &&
+      !(await prisma.videoCategory.findUnique({ where: { id: data.categoryId } }))
+    ) {
+      throw Object.assign(new Error("That category no longer exists"), { status: 400 });
     }
 
     const isVideo = !!videoFile;
@@ -211,6 +243,10 @@ export class PostsService {
         thumbnailUrl,
         caption,
         altText,
+        title: data.title,
+        shortCode: newShortCode(),
+        categoryId: data.categoryId,
+        tags: data.tags,
         isGif,
         fileSize,
         width,
@@ -221,7 +257,7 @@ export class PostsService {
         downvotes: 0,
         netScore: 0,
         commentCount: 0,
-        hotScore: 0,
+        hotScore: bestScore({ netScore: 0, commentCount: 0, createdAt: new Date() }),
       },
       include: {
         user: {
@@ -232,6 +268,7 @@ export class PostsService {
             avatarUrl: true,
           },
         },
+        category: { select: { id: true, name: true } },
         extraMedia: { orderBy: { position: "asc" } },
         community: {
           select: {
@@ -291,14 +328,14 @@ export class PostsService {
     // LoopMix clips live only in the LoopMix tab; every regular feed (home, community, profile) excludes them.
     where.isLoopMix = !!loopMixOnly;
 
-    let orderBy: any = { createdAt: "desc" };
+    // Ties are settled too, or equal posts come back in any order and pages repeat or skip them.
+    const newest = [{ createdAt: "desc" as const }, { id: "desc" as const }];
+    let orderBy: any = newest;
 
     if (sort === "hot") {
-      orderBy = { hotScore: "desc" };
-    } else if (sort === "new") {
-      orderBy = { createdAt: "desc" };
+      orderBy = [{ hotScore: "desc" }, ...newest];
     } else if (sort === "top") {
-      orderBy = { netScore: "desc" };
+      orderBy = [{ netScore: "desc" }, { commentCount: "desc" }, ...newest];
     }
 
     const posts = await prisma.post.findMany({
@@ -427,7 +464,8 @@ export class PostsService {
   async getPostById(postId: string, userId?: string) {
     const post = await prisma.post.findFirst({
       where: {
-        id: postId,
+        // Either the id or the code from a share link.
+        ...(SHORT_CODE.test(postId) ? { shortCode: postId } : { id: postId }),
         isDeleted: false,
         user: visibleAuthor(userId),
       },
@@ -442,6 +480,7 @@ export class PostsService {
             createdAt: true,
           },
         },
+        category: { select: { id: true, name: true } },
         extraMedia: { orderBy: { position: "asc" } },
         community: {
           select: {
@@ -535,23 +574,19 @@ export class PostsService {
         timeFilter = new Date(now.getTime() - 24 * 60 * 60 * 1000);
     }
 
-    const posts = await prisma.post.findMany({
-      where: {
-        isDeleted: false,
-        isLoopMix: false,
-        user: visibleAuthor(userId),
-        AND: await feedFilter(userId),
-        createdAt: {
-          gte: timeFilter,
-        },
-      },
-      orderBy: [
-        { netScore: "desc" },
-        { commentCount: "desc" },
-        { createdAt: "desc" },
-      ],
-      take: limit + 1,
-      cursor: cursor ? { id: cursor } : undefined,
+    const where = { isDeleted: false, isLoopMix: false, user: visibleAuthor(userId), AND: await feedFilter(userId) };
+    const choose = { id: true, netScore: true, commentCount: true, viewCount: true, createdAt: true };
+    const [recent, older] = await Promise.all([
+      prisma.post.findMany({ where: { ...where, createdAt: { gte: timeFilter } }, select: choose, orderBy: { createdAt: "desc" }, take: 500 }),
+      // So a quiet week doesn't leave the feed empty.
+      prisma.post.findMany({ where: { ...where, createdAt: { lt: timeFilter } }, select: choose, orderBy: { createdAt: "desc" }, take: limit }),
+    ]);
+    const at = now.getTime();
+    const ranked = [...recent.sort((x, y) => hotNow(y, at) - hotNow(x, at)), ...older].map((p) => p.id);
+    const start = cursor ? Math.max(0, ranked.indexOf(cursor)) : 0;
+    const ids = ranked.slice(start, start + limit + 1);
+    const found = await prisma.post.findMany({
+      where: { id: { in: ids } },
       include: {
         user: {
           select: {
@@ -579,6 +614,9 @@ export class PostsService {
       },
     });
 
+    const byId = new Map(found.map((post) => [post.id, post]));
+    const posts = ids.flatMap((id) => byId.get(id) ?? []);
+
     const hasMore = posts.length > limit;
     const postsData = hasMore ? posts.slice(0, -1) : posts;
     const nextCursor = hasMore ? posts[posts.length - 1].id : null;
@@ -596,29 +634,14 @@ export class PostsService {
     };
   }
 
+  /** Brings the stored "Best" score up to date with votes and comments, in one statement. */
   async updateHotScores() {
-    const posts = await prisma.post.findMany({
-      where: { isDeleted: false },
-      select: {
-        id: true,
-        upvotes: true,
-        downvotes: true,
-        createdAt: true,
-      },
-    });
-
-    const updates = posts.map((post) => {
-      const ageInHours =
-        (Date.now() - post.createdAt.getTime()) / (1000 * 60 * 60);
-      const hotScore =
-        (post.upvotes - post.downvotes) / Math.pow(ageInHours + 2, 1.5);
-
-      return prisma.post.update({
-        where: { id: post.id },
-        data: { hotScore },
-      });
-    });
-
-    await Promise.all(updates);
+    // The same formula as bestScore() in feedScores.ts.
+    await prisma.$executeRaw`
+      UPDATE posts SET hot_score =
+        SIGN(net_score + 2 * comment_count + view_count / 5)
+          * LOG(GREATEST(1, ABS(net_score + 2 * comment_count + view_count / 5))::numeric)::float8
+        + EXTRACT(EPOCH FROM created_at) / 45000
+      WHERE is_deleted = false`;
   }
 }

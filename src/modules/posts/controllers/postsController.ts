@@ -5,6 +5,25 @@ import { AuthenticatedRequest } from "../../../middleware/authenticate";
 
 const postsService = new PostsService();
 
+/** A comma-separated field as a list: no #, spaces around, blanks or repeats. */
+const toList = (value: unknown, max: number): string[] => [
+  ...new Set(
+    String(value ?? "")
+      .split(",")
+      .map((word) => word.trim().replace(/^#+/, "").slice(0, 30))
+      .filter(Boolean),
+  ),
+].slice(0, max);
+
+export const getCategories = async (_req: Request, res: Response): Promise<void> => {
+  try {
+    res.status(200).json({ success: true, data: { categories: await postsService.getCategories() } });
+  } catch (error: any) {
+    const failure = apiError(error, 500, "Failed to get categories");
+    res.status(failure.status).json({ success: false, error: failure.message });
+  }
+};
+
 export const createPost = async (
   req: AuthenticatedRequest,
   res: Response,
@@ -27,6 +46,9 @@ export const createPost = async (
       width,
       height,
       durationMs,
+      title,
+      categoryId,
+      tags,
     } = req.body;
     const files = (req.files || {}) as {
       [field: string]: Express.Multer.File[];
@@ -80,6 +102,9 @@ export const createPost = async (
       height: toInt(height),
       durationMs: toInt(durationMs),
       caption: words || null,
+      title: String(title ?? "").trim().slice(0, 100) || null,
+      categoryId: String(categoryId ?? "") || null,
+      tags: toList(tags, 15),
       altText: hasFile ? altText : "",
       // Community is optional: without one the post lives on the author's profile and in the feeds.
       communityId: communityId || null,

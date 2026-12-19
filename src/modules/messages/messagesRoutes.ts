@@ -2,7 +2,7 @@ import { suggestReplies } from "../ai/suggestedReplies";
 import { aiFeatureOn, aiUsage, chargeAiReply, hasAiReplies, isAiFeature, setAiFeature } from "../ai/replyQuota";
 import { screen, screenChatReport } from "../ai/moderation";
 import { catchUp, summaryLimiter } from "../ai/summaries";
-import { emitToConversation } from "../../realtime/socket";
+import { emitToConversation, onLocation } from "../../realtime/socket";
 import { Router, Request, Response } from "express";
 import rateLimit from "express-rate-limit";
 import multer from "multer";
@@ -27,6 +27,8 @@ import { chatData } from "../notifications/context";
 import { withPresence } from "../../utils/presence";
 import { linkPreview } from "../../utils/linkPreview";
 import { isBlocked } from "../../utils/privacy";
+import { CHILD_SAFETY, fileChildSafetyReport } from "../safety/report";
+import { encryptedNow, isEncrypted, MAX_ENCRYPTED_LENGTH } from "../../utils/e2ee";
 
 /**
  * Direct messages and group chats. There is no socket server: the app polls.
@@ -36,6 +38,8 @@ import { isBlocked } from "../../utils/privacy";
 
 const MAX_MEMBERS = 32;
 const MAX_LENGTH = 2000;
+/** Passed on this often, a message is labelled "Forwarded many times" and goes to one chat at a time. */
+const MANY_FORWARDS = 5;
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const LIVE_MINUTES = [15, 60, 480];
 const MUTE_HOURS = [1, 8, 168];
@@ -126,6 +130,7 @@ const messageInclude = {
 /** One line for the inbox. */
 function preview(m: any): string {
   if (m.isDeleted) return "Message deleted";
+  if (isEncrypted(m.content)) return "Encrypted message";
   switch (m.type) {
     case "IMAGE":
       return "Photo";
@@ -220,6 +225,7 @@ async function present(row: any, viewerId: string) {
   return {
     id: row.id,
     isGroup: row.isGroup,
+    encrypted: await encryptedNow(row),
     title: row.title,
     iconUrl: row.iconUrl,
     createdById: row.createdById,
@@ -229,6 +235,10 @@ async function present(row: any, viewerId: string) {
     joinRequests: isAdmin(row, mine) ? row.joinRequests.length : 0,
     members: row.members.map((m: any) => presentMember(row, m)),
     lastMessage: last ? preview(last) : null,
+    // So the chat list can draw an icon beside the line.
+    lastMessageType: last && !last.isDeleted ? last.type : null,
+    // Still locked: a member's phone opens it to show the words in the chat list.
+    lastSealed: last && !last.isDeleted && isEncrypted(last.content) ? { content: last.content, senderId: last.senderId } : null,
     lastMessageMine: !!last && last.senderId === viewerId,
     lastMessageAt: row.lastMessageAt,
     unreadCount,
@@ -259,16 +269,26 @@ function presentMessage(
     latitude: gone ? null : m.latitude,
     longitude: gone ? null : m.longitude,
     liveUntil: gone ? null : m.liveUntil,
+    // Said by the server, so a phone with a wrong clock still sees a stopped share as stopped.
+    liveEnded: !gone && !!m.liveUntil && m.liveUntil.getTime() <= Date.now(),
+    speed: gone ? null : m.speed,
+    // Seconds since the position last moved on, by the server's clock.
+    locationAge: !gone && m.locationUpdatedAt ? Math.max(0, Math.round((Date.now() - m.locationUpdatedAt.getTime()) / 1000)) : null,
     locationUpdatedAt: gone ? null : m.locationUpdatedAt,
     isDeleted: gone,
     editedAt: gone ? null : m.editedAt,
     forwarded: !gone && m.forwarded,
+    forwardCount: gone ? 0 : m.forwardCount,
     replyTo:
       !gone && m.replyTo
         ? {
             id: m.replyTo.id,
             senderUsername: m.replyTo.sender.username,
             text: preview(m.replyTo),
+            sealed:
+              !m.replyTo.isDeleted && isEncrypted(m.replyTo.content)
+                ? { content: m.replyTo.content, senderId: m.replyTo.senderId }
+                : null,
             type: m.replyTo.isDeleted ? "TEXT" : m.replyTo.type,
             // Pictures are shown in the quote; the same members-only address as the original.
             imageUrl:
@@ -378,7 +398,7 @@ async function post(
   pushMessage(message).catch((e) => console.error("Message push failed:", e));
   emitToConversation(conversationId, { t: "chat" }).catch(() => {});
   // Spam rules only: the same words or link sent again and again, or to many chats.
-  if (message.type === "TEXT" && message.content) {
+  if (message.type === "TEXT" && message.content && !isEncrypted(message.content)) {
     screen({ type: "message", id: message.id, userId: senderId, text: message.content, rulesOnly: true, conversationId });
   }
   return { message: presentMessage(message, [], senderId) };
@@ -436,7 +456,7 @@ async function pushMessage(message: any) {
   let suggestions = "";
   // Only people with AI replies left this month get them; the rest get the app's basic ones.
   const withAi = new Set<string>();
-  if (message.type === "TEXT" && !message.isDeleted && message.content?.trim() && others.length) {
+  if (message.type === "TEXT" && !message.isDeleted && message.content?.trim() && !isEncrypted(message.content) && others.length) {
     for (const m of others) if (await hasAiReplies(m.userId)) withAi.add(m.userId);
   }
   if (withAi.size) {
@@ -448,7 +468,7 @@ async function pushMessage(message: any) {
     });
     const replies = await suggestReplies(
       message.content,
-      recent.reverse().map((m) => m.content).filter(Boolean) as string[],
+      recent.reverse().map((m) => m.content).filter((c) => c && !isEncrypted(c)) as string[],
     );
     if (replies.length) {
       suggestions = JSON.stringify(replies);
@@ -491,6 +511,30 @@ const coordinates = (body: any) => {
     throw fail(400, "That location is not valid");
   }
   return { latitude, longitude };
+};
+
+/** How fast the sender is moving, in metres a second; null when not said or not believable. */
+const speedOf = (value: unknown): number | null => {
+  const speed = typeof value === "number" ? value : NaN;
+  return speed >= 0 && speed <= 500 ? speed : null;
+};
+
+/** A place inside an encrypted message. */
+const sealedSpot = (body: any): string => {
+  const content = typeof body?.content === "string" ? body.content : "";
+  if (!isEncrypted(content) || content.length > MAX_ENCRYPTED_LENGTH) {
+    throw fail(409, "This chat is encrypted. Please update the app to share your location here");
+  }
+  return content;
+};
+
+/**
+ * The forwarding marks for a copy the app sends itself (encrypted chats). The count is the app's word:
+ * the server can't tell which message a locked one was copied from.
+ */
+const carried = (value: unknown) => {
+  const count = Math.min(Math.floor(Number(value)), 100);
+  return count > 0 ? { forwarded: true, forwardCount: count } : {};
 };
 
 const removeFile = (filePath?: string | null) => {
@@ -665,7 +709,8 @@ router.use((req, res, next) => {
       return;
     }
     const message = MESSAGE_PATH.exec(req.path);
-    if (message) {
+    // A moving location pushes its own event.
+    if (message && !req.path.endsWith("/location")) {
       prisma.message
         .findUnique({ where: { id: message[1] }, select: { conversationId: true } })
         .then((m) => m && emitToConversation(m.conversationId, { t: "chat" }))
@@ -705,7 +750,8 @@ const upload = multer({
     filename: (_req, _file, cb) => cb(null, uuidv4()),
   }),
   limits: { fileSize: MAX_FILE_BYTES, files: 1 },
-  fileFilter: (_req, file, cb) => cb(null, !!FILE_TYPES[file.mimetype]),
+  // "application/octet-stream" is what an encrypted file looks like; only encrypted chats take it.
+  fileFilter: (_req, file, cb) => cb(null, !!FILE_TYPES[file.mimetype] || file.mimetype === "application/octet-stream"),
 }).single("file");
 const cleanupTemp: import("express").RequestHandler = (req, res, next) => {
   res.on("close", () => {
@@ -1157,6 +1203,13 @@ async function visibleMessage(messageId: string, userId: string) {
   return m;
 }
 
+/** An encrypted chat takes only encrypted words, so an out-of-date app can't quietly send readable ones. */
+function checkLength(content: string, encrypted: boolean) {
+  if (encrypted && !isEncrypted(content)) throw fail(409, "This chat is encrypted. Please update the app to send messages here");
+  const max = isEncrypted(content) ? MAX_ENCRYPTED_LENGTH : MAX_LENGTH;
+  if (content.length > max) throw fail(400, `Messages can be up to ${MAX_LENGTH} characters`);
+}
+
 /** Changes the words of my own text message. */
 router.patch(
   "/messages/:messageId",
@@ -1165,9 +1218,12 @@ router.patch(
     const content =
       typeof req.body?.content === "string" ? req.body.content.trim() : "";
     if (!content) throw fail(400, "Write a message first");
-    if (content.length > MAX_LENGTH)
-      throw fail(400, `Messages can be up to ${MAX_LENGTH} characters`);
     const userId = req.user!.userId;
+    const target = await prisma.message.findFirst({
+      where: { id: req.params.messageId, senderId: userId },
+      select: { conversation: { select: { id: true, encrypted: true } } },
+    });
+    checkLength(content, !!target && (await encryptedNow(target.conversation)));
     const { count } = await prisma.message.updateMany({
       where: {
         id: req.params.messageId,
@@ -1243,6 +1299,15 @@ router.post(
       [...new Set(list.map(String))].map((id) => membership(id, userId)),
     );
 
+    if (m.forwardCount >= MANY_FORWARDS && targets.length > 1) {
+      throw fail(400, "A message forwarded many times can only go to one chat at a time");
+    }
+
+    // The server can't re-lock a message for other people's keys: the app sends those again itself.
+    if (isEncrypted(m.content) || (await Promise.all(targets.map(encryptedNow))).some(Boolean)) {
+      throw fail(409, "Please update the app to forward encrypted messages");
+    }
+
     for (const target of targets) {
       let filePath: string | null = null;
       if (m.filePath) {
@@ -1265,29 +1330,55 @@ router.post(
         latitude: m.latitude,
         longitude: m.longitude,
         forwarded: true,
+        forwardCount: Math.min(m.forwardCount + 1, 100),
       });
     }
     return { forwarded: targets.length };
   }),
 );
 
-/** The sender's phone moving a live location. */
+/** One message as it stands now: for a live location that has scrolled past the newest page. */
+router.get(
+  "/messages/:messageId",
+  handle(async (req) => {
+    const userId = req.user!.userId;
+    const found = await visibleMessage(req.params.messageId, userId);
+    const conversation = await membership(found.conversationId, userId);
+    const m = await prisma.message.findUniqueOrThrow({ where: { id: found.id }, include: messageInclude });
+    return { message: presentMessage(m, conversation.members.filter((x) => x.userId !== userId), userId) };
+  }),
+);
+
+/**
+ * The sender's phone moving a live location, over the socket or HTTP. The new spot is pushed straight to
+ * everyone in the chat, so their apps don't have to ask for it.
+ */
+async function moveShare(userId: string, messageId: string, body: any) {
+  const where = {
+    id: messageId,
+    senderId: userId,
+    type: "LIVE_LOCATION" as const,
+    isDeleted: false,
+    liveUntil: { gt: new Date() },
+    conversation: { members: { some: { userId } } },
+  };
+  const share = await prisma.message.findFirst({ where, select: { content: true, conversationId: true } });
+  if (!share) throw fail(410, "Live location sharing has ended");
+  // An encrypted share moves by replacing its locked words; the server never gets the spot.
+  const moved = isEncrypted(share.content)
+    ? { content: sealedSpot(body), speed: null }
+    : { ...coordinates(body), speed: speedOf(body?.speed) };
+  const at = new Date();
+  const { count } = await prisma.message.updateMany({ where, data: { ...moved, locationUpdatedAt: at } });
+  if (!count) throw fail(410, "Live location sharing has ended");
+  emitToConversation(share.conversationId, { t: "loc", m: messageId, s: userId, ...moved, at }).catch(() => {});
+}
+onLocation(moveShare);
+
 router.patch(
   "/messages/:messageId/location",
   handle(async (req) => {
-    const userId = req.user!.userId;
-    const { count } = await prisma.message.updateMany({
-      where: {
-        id: req.params.messageId,
-        senderId: userId,
-        type: "LIVE_LOCATION",
-        isDeleted: false,
-        liveUntil: { gt: new Date() },
-        conversation: { members: { some: { userId } } },
-      },
-      data: { ...coordinates(req.body), locationUpdatedAt: new Date() },
-    });
-    if (!count) throw fail(410, "Live location sharing has ended");
+    await moveShare(req.user!.userId, req.params.messageId, req.body);
     return { updated: true };
   }),
 );
@@ -1400,9 +1491,10 @@ router.get(
     const userId = req.user!.userId;
     const member = await prisma.conversationMember.findUnique({
       where: { conversationId_userId: { conversationId: req.params.id, userId } },
-      select: { conversation: { select: { isGroup: true } } },
+      select: { conversation: { select: { id: true, isGroup: true, encrypted: true } } },
     });
     if (!member) throw fail(404, "Conversation not found");
+    if (await encryptedNow(member.conversation)) return { messageId: null, replies: [] };
     if (member.conversation.isGroup) return { messageId: null, replies: [] };
     // The current conversation: the last CHAT_CONTEXT_MINUTES, counted back from now.
     const since = new Date(Date.now() - CHAT_CONTEXT_MINUTES * 60_000);
@@ -1453,6 +1545,7 @@ router.get(
   summaryLimiter,
   handle(async (req) => {
     if (!(await aiFeatureOn(req.user!.userId, "catchup"))) return { count: 0, summary: null };
+    if (await encryptedNow(await membership(req.params.id, req.user!.userId))) return { count: 0, summary: null };
     return catchUp(req.params.id, req.user!.userId, Number(req.query.count) || 0);
   }),
 );
@@ -1495,8 +1588,7 @@ router.post(
     const content =
       typeof req.body?.content === "string" ? req.body.content.trim() : "";
     if (!content) throw fail(400, "Write a message first");
-    if (content.length > MAX_LENGTH)
-      throw fail(400, `Messages can be up to ${MAX_LENGTH} characters`);
+    checkLength(content, await encryptedNow(conversation));
     let replyToId: string | undefined;
     if (req.body?.replyTo) {
       const target = await prisma.message.findFirst({
@@ -1509,7 +1601,7 @@ router.post(
       if (!target) throw fail(400, "That message isn't here any more");
       replyToId = target.id;
     }
-    return post(conversation.id, userId, { content, replyToId });
+    return post(conversation.id, userId, { content, replyToId, ...carried(req.body?.forwardCount) });
   }),
 );
 
@@ -1524,6 +1616,33 @@ router.post(
     const conversation = await membership(req.params.id, userId);
     const file = req.file;
     if (!file) throw fail(400, "That type of file can't be sent");
+
+    if (await encryptedNow(conversation)) {
+      const content = String(req.body?.content ?? "");
+      if (file.mimetype !== "application/octet-stream" || !isEncrypted(content)) {
+        throw fail(409, "This chat is encrypted. Please update the app to send files here");
+      }
+      checkLength(content, true);
+      // Stored as it came: its real name and type are inside the encrypted body.
+      const filePath = `${uuidv4()}.bin`;
+      const dest = path.join(CHAT_UPLOAD_DIR, filePath);
+      await fs.promises.rename(file.path, dest).catch(() => fs.promises.copyFile(file.path, dest));
+      try {
+        return await post(conversation.id, userId, {
+        ...carried(req.body?.forwardCount),
+          type: "FILE",
+          content,
+          filePath,
+          mimeType: "application/octet-stream",
+          fileName: "encrypted",
+          fileSize: file.size,
+        });
+      } catch (e) {
+        removeFile(filePath);
+        throw e;
+      }
+    }
+    if (!FILE_TYPES[file.mimetype]) throw fail(400, "That type of file can't be sent");
 
     // Multer reads names as latin1.
     const original = Buffer.from(file.originalname, "latin1")
@@ -1580,6 +1699,7 @@ router.post(
 
     try {
       return await post(conversation.id, userId, {
+        ...carried(req.body?.forwardCount),
         type,
         filePath,
         mimeType,
@@ -1602,7 +1722,7 @@ router.post(
   handle(async (req) => {
     const userId = req.user!.userId;
     const conversation = await membership(req.params.id, userId);
-    const spot = coordinates(req.body);
+    const spot = (await encryptedNow(conversation)) ? { content: sealedSpot(req.body) } : coordinates(req.body);
     const minutes =
       req.body?.liveMinutes == null ? null : Number(req.body.liveMinutes);
     if (minutes !== null && !LIVE_MINUTES.includes(minutes))
@@ -1626,6 +1746,7 @@ router.post(
       liveUntil:
         minutes === null ? null : new Date(now.getTime() + minutes * 60_000),
       locationUpdatedAt: now,
+      ...carried(req.body?.forwardCount),
     });
   }),
 );
@@ -1680,6 +1801,16 @@ router.post(
       update: { reason, status: "pending" },
     });
     screenChatReport(filed.id, conversation.id, reportedUserId, reason).catch(() => {});
+    if (CHILD_SAFETY.test(reason)) {
+      await fileChildSafetyReport({
+        reporterId: userId,
+        targetType: "chat",
+        targetId: conversation.id,
+        reportedUserId,
+        details: reason,
+        evidence: typeof req.body?.evidence === "string" ? req.body.evidence : null,
+      });
+    }
     return { reported: true };
   }),
 );

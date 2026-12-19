@@ -1,3 +1,5 @@
+> **Outdated.** This describes an earlier design (separate services). Use [the API reference](docs/API.md), [encryption](docs/ENCRYPTION.md) and the [README](README.md).
+
 # Lambrk API Documentation
 ## Privacy-First Image/GIF Social Network Backend
 

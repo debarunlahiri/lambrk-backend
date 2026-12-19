@@ -1,3 +1,5 @@
+import { isThrowawayEmail } from "../../../utils/throwawayEmail";
+import { isAdult, MINIMUM_AGE, parseBirthDate } from "../../../utils/age";
 import { Request, Response } from "express";
 import { apiError } from "../../../utils/apiError";
 import { AuthService } from "../services/authService";
@@ -25,7 +27,18 @@ export const registerAccount = async (
   res: Response,
 ): Promise<void> => {
   try {
-    const { username, email, password, displayName } = req.body;
+    const { username, email, password, displayName, dateOfBirth } = req.body;
+
+    // Checked first, so nothing about a child is stored.
+    const birth = parseBirthDate(dateOfBirth);
+    if (!birth) {
+      res.status(400).json({ success: false, code: "DOB_REQUIRED", error: "Enter your date of birth. Update the app if you don't see where." });
+      return;
+    }
+    if (!isAdult(birth)) {
+      res.status(403).json({ success: false, code: "UNDERAGE", error: `You must be at least ${MINIMUM_AGE} to use Lambrk.` });
+      return;
+    }
 
     if (typeof username !== "string" || !username.trim()) {
       res.status(400).json({ success: false, error: "Username is required" });
@@ -46,13 +59,17 @@ export const registerAccount = async (
       res.status(400).json({ success: false, error: "Enter a valid email address" });
       return;
     }
+    if (isThrowawayEmail(email)) {
+      res.status(400).json({ success: false, error: "Please use a permanent email address." });
+      return;
+    }
     if (displayName !== undefined && typeof displayName !== "string") {
       res.status(400).json({ success: false, error: "Display name must be text" });
       return;
     }
 
     const data = await authService.registerWithEmail(
-      { username, email, password, displayName },
+      { username, email, password, displayName, dateOfBirth: birth },
       contextOf(req),
     );
 

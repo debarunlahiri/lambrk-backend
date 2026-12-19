@@ -1,3 +1,4 @@
+import { CHILD_SAFETY, fileChildSafetyReport } from "../../safety/report";
 import { Request, Response } from "express";
 import { apiError } from "../../../utils/apiError";
 import { InteractionsService } from "../services/interactionsService";
@@ -296,6 +297,9 @@ export const reportPost = async (
     }
 
     await interactionsService.reportPost(postId, userId, reason);
+    if (CHILD_SAFETY.test(reason)) {
+      await fileChildSafetyReport({ reporterId: userId, targetType: "post", targetId: String(postId), details: reason });
+    }
 
     res.status(201).json({
       success: true,

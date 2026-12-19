@@ -12,6 +12,7 @@ import {
   generateQRCodeData,
 } from "../utils/crypto";
 import QRCode from "qrcode";
+import { getAuth } from "firebase-admin/auth";
 import { getFirebaseAdmin } from "../config/firebase";
 import {
   emailVerification,
@@ -41,6 +42,10 @@ export class AuthService {
     "system",
     "null",
     "undefined",
+    // Pages of the website: lambrk.com/<username> is the profile link.
+    "accounts", "bookmarks", "community", "compass", "compose", "discover", "docs", "drafts", "explore", "files",
+    "hot", "login", "loopmix", "messages", "notifications", "post", "profile", "recover", "register", "search",
+    "settings", "setup", "splitease", "stories", "stride", "user", "api", "uploads",
   ]);
 
   private async isTaken(username: string): Promise<boolean> {
@@ -204,7 +209,7 @@ export class AuthService {
    * is entered. Registering again with the same email before verifying simply resumes the same pending account.
    */
   async registerWithEmail(
-    input: { username: string; email: string; password: string; displayName?: string },
+    input: { username: string; email: string; password: string; displayName?: string; dateOfBirth: Date },
     ctx: RequestContext,
   ) {
     const username = input.username.trim();
@@ -237,7 +242,7 @@ export class AuthService {
     const user = byEmail
       ? await prisma.user.update({
           where: { id: byEmail.id },
-          data: { username, displayName, password: hashed },
+          data: { username, displayName, password: hashed, dateOfBirth: input.dateOfBirth, dateOfBirthSetAt: new Date() },
           select,
         })
       : await prisma.user.create({
@@ -246,6 +251,8 @@ export class AuthService {
             displayName,
             email,
             password: hashed,
+            dateOfBirth: input.dateOfBirth,
+            dateOfBirthSetAt: new Date(),
             emailVerifyBy: NO_GRACE,
             karma: 0,
           },
@@ -395,7 +402,7 @@ export class AuthService {
   async signInWithGoogle(idToken: string) {
     let decoded;
     try {
-      decoded = await getFirebaseAdmin().auth().verifyIdToken(idToken, true);
+      decoded = await getAuth(getFirebaseAdmin()).verifyIdToken(idToken, true);
     } catch (e: any) {
       const err: any = new Error(
         e?.message?.includes("service account")

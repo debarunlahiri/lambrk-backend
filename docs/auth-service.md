@@ -1,3 +1,5 @@
+> **Outdated.** This describes an earlier design (separate services). Use [the API reference](API.md), [encryption](ENCRYPTION.md) and the [README](../README.md).
+
 # Auth Service API Documentation
 
 Authentication and user management service for the Lambrk platform.

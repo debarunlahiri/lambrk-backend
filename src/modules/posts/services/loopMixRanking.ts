@@ -134,7 +134,7 @@ function arrange(ranked: Candidate[], random: () => number): Candidate[] {
   return out;
 }
 
-/** Ids in playing order: everything unwatched first, then watched clips again, reshuffled. */
+/** Ids in playing order. A clip the viewer has watched is not offered again. */
 export function rank(
   candidates: Candidate[],
   profile: Profile,
@@ -142,7 +142,7 @@ export function rank(
   now = Date.now(),
   random: () => number = Math.random,
 ): string[] {
-  const allowed = candidates.filter((c) => !profile.blocked.has(c.id));
+  const allowed = candidates.filter((c) => !profile.blocked.has(c.id) && !profile.seen.has(c.id));
   const order = (list: Candidate[]) =>
     arrange(
       list
@@ -151,10 +151,7 @@ export function rank(
         .map((x) => x.c),
       random,
     );
-  return [
-    ...order(allowed.filter((c) => !profile.seen.has(c.id))),
-    ...order(allowed.filter((c) => profile.seen.has(c.id))),
-  ].map((c) => c.id);
+  return order(allowed).map((c) => c.id);
 }
 
 // Ranked lists of the sessions being scrolled, oldest first. One server process, so memory will do.
@@ -170,7 +167,13 @@ async function newSession(viewerId?: string) {
     commentCount: true,
     createdAt: true,
   };
-  const where = { isDeleted: false, isLoopMix: true, user: visibleAuthor(viewerId), AND: await feedFilter(viewerId) };
+  const where = {
+    isDeleted: false,
+    isLoopMix: true,
+    user: visibleAuthor(viewerId),
+    AND: await feedFilter(viewerId),
+    ...(viewerId ? { reelViews: { none: { userId: viewerId, views: { gt: 0 } } } } : {}),
+  };
   const [newest, top, profile] = await Promise.all([
     prisma.post.findMany({ where, select, orderBy: { createdAt: "desc" }, take: NEWEST_POOL }),
     prisma.post.findMany({ where, select, orderBy: { netScore: "desc" }, take: TOP_POOL }),

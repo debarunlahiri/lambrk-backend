@@ -6,6 +6,7 @@ import { v4 as uuidv4 } from "uuid";
 import { TMP_DIR } from "../../../config/storage";
 import {
   createPost,
+  getCategories,
   getFeed,
   getPostById,
   deletePost,
@@ -66,6 +67,8 @@ router.post(
   ]),
   createPost,
 );
+// Ahead of "/:id", which would otherwise take it for a post.
+router.get("/categories", getCategories);
 router.get("/feed", optionalAuthenticate, getFeed);
 router.get("/trending", optionalAuthenticate, getTrendingPosts);
 router.get("/:id", optionalAuthenticate, getPostById);

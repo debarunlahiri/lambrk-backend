@@ -1,5 +1,4 @@
-type FirebaseAdmin = typeof import("firebase-admin");
-type FirebaseApp = import("firebase-admin").app.App;
+import type { App } from "firebase-admin/app";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -36,22 +35,22 @@ function resolveServiceAccountPath(): string {
   return found;
 }
 
-let app: FirebaseApp | null = null;
+let app: App | null = null;
 
 /** Lazily initialises Firebase Admin so the service still boots if the key is missing. */
-export function getFirebaseAdmin(): FirebaseApp {
+export function getFirebaseAdmin(): App {
   if (app) return app;
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const admin = require("firebase-admin") as FirebaseAdmin;
-  if (admin.apps.length) {
-    app = admin.app();
+  const admin = require("firebase-admin/app") as typeof import("firebase-admin/app");
+  if (admin.getApps().length) {
+    app = admin.getApp();
     return app;
   }
   const serviceAccount = JSON.parse(
     fs.readFileSync(resolveServiceAccountPath(), "utf8"),
   );
   app = admin.initializeApp({
-    credential: admin.credential.cert(serviceAccount),
+    credential: admin.cert(serviceAccount),
   });
   console.log(
     `Firebase Admin initialised for project ${serviceAccount.project_id}`,

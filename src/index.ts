@@ -18,6 +18,17 @@ import usersRoutes from './modules/users/routes/usersRoutes';
 import messagesRoutes from './modules/messages/messagesRoutes';
 import searchRoutes from './modules/search/searchRoutes';
 import placesRoutes from './modules/places/placesRoutes';
+import crashRoutes from './modules/crashes/crashRoutes';
+import e2eeRoutes from './modules/e2ee/e2eeRoutes';
+import linkRoutes from './modules/links/linkRoutes';
+import videoRoutes from './modules/videos/videoRoutes';
+import ageRoutes from './modules/safety/ageRoutes';
+import safetyRoutes from './modules/safety/safetyRoutes';
+import { requireAge } from './middleware/requireAge';
+import { PostsService } from './modules/posts/services/postsService';
+import { backfillShortCodes } from './utils/shortCode';
+import { updateKarma } from './utils/karma';
+import { securityHeaders } from './middleware/securityHeaders';
 import { notificationRoutes, deviceRoutes } from './modules/notifications/routes';
 import adminRoutes from './modules/admin/routes';
 import { initAdmin } from './modules/admin/seed';
@@ -35,7 +46,9 @@ const PORT = Number(process.env.SERVER_PORT || process.env.GATEWAY_LISTEN_PORT |
 const app = express();
 app.disable('x-powered-by');
 // Behind nginx / a load balancer, set TRUST_PROXY=1 so req.ip (used for rate limiting) is the real client IP.
-if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY) || process.env.TRUST_PROXY);
+// A proxy on this machine is trusted by default: without that, everyone behind it would share one rate limit.
+app.set('trust proxy', process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY) || process.env.TRUST_PROXY : 'loopback');
+app.use(securityHeaders);
 
 // Live request log in the console: "GET /api/posts/feed 200 12ms". Static /uploads is skipped (video range requests are noisy).
 if (process.env.LOG_REQUESTS !== 'false') {
@@ -73,18 +86,23 @@ const publicOrigins = (process.env.CORS_ORIGIN || 'http://localhost:3000')
   .map((origin) => origin.trim())
   .filter(Boolean);
 app.use(cors({ origin: publicOrigins, credentials: true }));
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
-
-// Only uploads and failed sign-ins are limited; browsing never is.
+// Before the body is read, so a flood costs as little as possible.
 app.use(rateLimiting);
+app.use(express.json({ limit: '200kb' }));
+app.use(express.urlencoded({ extended: false, limit: '50kb', parameterLimit: 100 }));
 
 // Uploaded images and videos (static, supports range requests for video seeking). Temp files stay private.
 app.use('/uploads/tmp', (_req, res) => res.sendStatus(404));
 app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '7d', immutable: true, index: false, dotfiles: 'ignore' }));
 
+// Before every route: no signed-in use without an adult's date of birth.
+app.use('/api', requireAge);
 app.use('/api/auth', authRoutes);
+app.use('/api/age', ageRoutes);
+app.use('/api/safety', safetyRoutes);
 app.use('/api/posts', postsRoutes);
+app.use('/api/videos', videoRoutes);
+app.use('/api/links', linkRoutes);
 app.use('/api/communities', communitiesRoutes);
 app.use('/api/media', mediaRoutes);
 app.use('/api/users', usersRoutes);
@@ -93,6 +111,8 @@ app.use('/api/conversations', messagesRoutes);
 app.use('/api/search', searchRoutes);
 app.use('/api/ai', summariesRoutes);
 app.use('/api/places', placesRoutes);
+app.use('/api/crashes', crashRoutes);
+app.use('/api/e2ee', e2eeRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/devices', deviceRoutes);
 app.use('/api', interactionsRoutes); // /votes /comments /saved /reports /notifications
@@ -122,6 +142,14 @@ process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e)
 const server = app.listen(PORT, () => {
   console.log(`Lambrk API running on http://localhost:${PORT}  (db: ${(process.env.DATABASE_URL || '').replace(/\/\/[^@]*@/, '//').split('?')[0]})`);
   startStoryCleanup();
+  backfillShortCodes().catch((e) => console.error('Short link codes failed:', e?.message || e));
+  // The "Best" feed's order follows votes and comments.
+  const rankFeeds = () => new PostsService().updateHotScores().catch((e) => console.error('Feed ranking failed:', e?.message || e));
+  rankFeeds();
+  setInterval(rankFeeds, 60_000).unref();
+  const countKarma = () => updateKarma().catch((e) => console.error('Karma update failed:', e?.message || e));
+  countKarma();
+  setInterval(countKarma, 60_000).unref();
   prepareEmailVerification().catch((e) => console.error('Email verification setup failed:', e));
   setInterval(() => prepareEmailVerification().catch(() => {}), 6 * 60 * 60 * 1000).unref();
   startEmbeddingBackfill();
@@ -131,6 +159,9 @@ attachSocket(server);
 // Slow mobile connections uploading up to 100 MB videos need more than Node's 5-minute default.
 server.requestTimeout = 10 * 60 * 1000;
 server.keepAliveTimeout = 65_000;
+// A connection that dribbles its headers in is dropped, and one can't be reused forever.
+server.headersTimeout = 66_000;
+server.maxRequestsPerSocket = 1_000;
 
 const shutdown = () => {
   server.close(() => prisma.$disconnect().finally(() => process.exit(0)));

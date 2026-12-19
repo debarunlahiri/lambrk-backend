@@ -1,3 +1,5 @@
+> **Outdated.** This describes an earlier design (separate services). Use [the API reference](API.md), [encryption](ENCRYPTION.md) and the [README](../README.md).
+
 # Compression Service API Documentation
 
 Video compression service for the Lambrk platform that creates multiple quality versions and uploads to S3.

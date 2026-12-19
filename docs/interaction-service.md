@@ -1,3 +1,5 @@
+> **Outdated.** This describes an earlier design (separate services). Use [the API reference](API.md), [encryption](ENCRYPTION.md) and the [README](../README.md).
+
 # Interaction Service API Documentation
 
 User interaction management service for the Lambrk platform.

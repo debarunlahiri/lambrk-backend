@@ -4,36 +4,75 @@ import { prisma } from "../config/prisma";
 import { verifyAccessToken } from "../modules/auth/utils/crypto";
 
 /**
- * One socket per signed-in app. It carries no data, only "look again" nudges:
+ * One socket per signed-in app. Mostly "look again" nudges:
  *   { t: "chat", c }    something changed in chat c (new, edited, deleted, seen, reacted)
  *   { t: "typing", c }  someone started or stopped typing in chat c
  *   { t: "notif" }      a new notification for this user
  * The app answers a nudge with the ordinary REST call, so access rules stay in one place.
+ * Live locations travel on the socket itself, both ways:
+ *   app:    { t: "loc", m, latitude, longitude, speed } or { t: "loc", m, content } when encrypted
+ *   server: { t: "loc-ack", m, ok } to the sender, and { t: "loc", c, m, s, ..., at } to the chat
  * Clients are kept in this process's memory (the API is a single process).
  */
 const clients = new Map<string, Set<WebSocket>>();
 
+/** More than this from one socket in ten seconds is a runaway or an attack. */
+const MAX_PER_10S = 60;
+
+type MoveLocation = (userId: string, messageId: string, body: unknown) => Promise<void>;
+let moveLocation: MoveLocation | null = null;
+/** The messages module says how a location is checked and stored; it imports this file, not the reverse. */
+export const onLocation = (handler: MoveLocation) => {
+  moveLocation = handler;
+};
+
 export function attachSocket(server: Server) {
-  const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 1024 });
+  const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 64 * 1024 });
 
   wss.on("connection", (socket, request) => {
     // The token travels in the header of the upgrade request, never in the URL (URLs end up in logs).
     const header = String(request.headers.authorization ?? "");
+    const token = header.substring(7);
     let userId: string;
     try {
       if (!header.startsWith("Bearer ")) throw new Error("no token");
-      userId = verifyAccessToken(header.substring(7)).userId;
+      userId = verifyAccessToken(token).userId;
     } catch {
       socket.close(4401, "Unauthorized");
       return;
     }
     const mine = clients.get(userId) ?? new Set();
+    // A few devices each; more than that is a runaway or an attack.
+    if (mine.size >= 8) return socket.close(4429, "Too many connections");
     mine.add(socket);
     clients.set(userId, mine);
 
     let alive = true;
     socket.on("pong", () => (alive = true));
-    socket.on("message", () => {}); // nothing is accepted from the app
+    let since = Date.now();
+    let received = 0;
+    socket.on("message", async (data) => {
+      if (Date.now() - since > 10_000) [since, received] = [Date.now(), 0];
+      if (++received > MAX_PER_10S) return socket.terminate();
+      let body: any;
+      try {
+        body = JSON.parse(data.toString());
+      } catch {
+        return;
+      }
+      if (body?.t !== "loc" || typeof body.m !== "string" || !moveLocation) return;
+      // A socket outlives its token; one that has run out may not write.
+      try {
+        verifyAccessToken(token);
+      } catch {
+        return socket.close(4401, "Unauthorized");
+      }
+      const ok = await moveLocation(userId, body.m, body).then(
+        () => true,
+        () => false, // the app tries again over HTTP, which says why
+      );
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "loc-ack", m: body.m, ok }));
+    });
     const beat = setInterval(() => {
       if (!alive) return socket.terminate();
       alive = false;

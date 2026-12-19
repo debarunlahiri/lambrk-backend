@@ -1,3 +1,4 @@
+import { isEncrypted } from "../../utils/e2ee";
 import { prisma } from "../../config/prisma";
 
 /**
@@ -30,13 +31,14 @@ export function messageText(m: {
   fileName?: string | null;
 }): string {
   const labels: Record<string, string> = {
-    IMAGE: "📷 Photo",
+    IMAGE: "Photo",
     GIF: "GIF",
-    VIDEO: "🎥 Video",
-    FILE: m.fileName || "📄 Document",
-    LOCATION: "📍 Location",
-    LIVE_LOCATION: "📍 Live location",
+    VIDEO: "Video",
+    FILE: m.fileName || "Document",
+    LOCATION: "Location",
+    LIVE_LOCATION: "Live location",
   };
+  if (isEncrypted(m.content)) return "Encrypted message";
   return labels[m.type] ?? m.content.slice(0, 500);
 }
 
