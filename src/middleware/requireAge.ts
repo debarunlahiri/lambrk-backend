@@ -4,7 +4,7 @@ import { verifyAccessToken } from "../modules/auth/utils/crypto";
 import { isAdult } from "../utils/age";
 
 /** Signing in, giving the date of birth, reporting harm and admin work must not be behind the age check. */
-const OPEN = /^\/(auth|age|safety|crashes|admin|links)(\/|$)/;
+const OPEN = /^\/(app|auth|age|safety|crashes|admin|links)(\/|$)/;
 
 /** Accounts already found to be adults, so the database is asked once each. */
 const adults = new Set<string>();

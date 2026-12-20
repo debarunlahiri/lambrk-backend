@@ -23,6 +23,7 @@ import e2eeRoutes from './modules/e2ee/e2eeRoutes';
 import linkRoutes from './modules/links/linkRoutes';
 import videoRoutes from './modules/videos/videoRoutes';
 import analyticsRoutes from './modules/analytics/analyticsRoutes';
+import appRoutes, { announceRelease } from './modules/app/appRoutes';
 import ageRoutes from './modules/safety/ageRoutes';
 import safetyRoutes from './modules/safety/safetyRoutes';
 import { requireAge } from './middleware/requireAge';
@@ -99,6 +100,7 @@ app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '7d', immutable: true, 
 // Before every route: no signed-in use without an adult's date of birth.
 app.use('/api', requireAge);
 app.use('/api/auth', authRoutes);
+app.use('/api/app', appRoutes);
 app.use('/api/age', ageRoutes);
 app.use('/api/safety', safetyRoutes);
 app.use('/api/posts', postsRoutes);
@@ -155,6 +157,7 @@ const server = app.listen(PORT, () => {
   prepareEmailVerification().catch((e) => console.error('Email verification setup failed:', e));
   setInterval(() => prepareEmailVerification().catch(() => {}), 6 * 60 * 60 * 1000).unref();
   startEmbeddingBackfill();
+  announceRelease().catch((e) => console.error('Update push failed:', e?.message || e));
   initAdmin().catch((e) => console.error('Admin account setup failed:', e));
 });
 attachSocket(server);
