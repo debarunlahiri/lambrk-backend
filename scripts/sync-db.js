@@ -35,7 +35,9 @@ if (!force && !clientMissing && current === hash) {
 const run = (args) => spawnSync('npx', ['prisma', ...args], { cwd: root, stdio: 'inherit' }).status === 0;
 
 console.log('[db] Schema changed: updating database tables...');
-if (!run(['db', 'push', '--skip-generate'])) {
+// pre-push.sql adds what "db push" would refuse to; see the comment in that file.
+const prepared = run(['db', 'execute', '--file', 'prisma/pre-push.sql', '--schema', 'prisma/schema.prisma']);
+if (!prepared || !run(['db', 'push', '--skip-generate'])) {
   console.error('\n[db] Could not update the database. Is PostgreSQL running and DATABASE_URL correct?');
   console.error('[db] If Prisma warned about data loss, review the change first (nothing was deleted).');
   process.exit(1);
