@@ -1,4 +1,4 @@
-import { prisma } from "../config/prisma";
+import * as presenceRepo from '../repositories/presenceRepository';
 
 /**
  * Who is around. An open phone app holds a WebSocket: it is online for as long as that is open, and offline once
@@ -16,9 +16,7 @@ const departed = new Set<string>();
 function record(userId: string) {
   written.set(userId, Date.now());
   // Raw, so that being around doesn't count as a profile edit (updatedAt). Prisma keeps timestamps in UTC.
-  prisma.$executeRaw`UPDATE users SET last_seen_at = (NOW() AT TIME ZONE 'UTC') WHERE id = ${userId}`.catch(
-    (e) => console.error("Could not record last seen:", e),
-  );
+  presenceRepo.executeForRecord(userId).catch((e) => console.error('Could not record last seen:', e));
 }
 
 export function seen(userId: string) {

@@ -33,10 +33,7 @@ async function checkLambrkDatabase() {
       database: 'postgres',
     });
 
-    const dbCheck = await adminPool.query(
-      "SELECT 1 FROM pg_database WHERE datname = $1",
-      [DB_NAME]
-    );
+    const dbCheck = await adminPool.query('SELECT 1 FROM pg_database WHERE datname = $1', [DB_NAME]);
 
     if (dbCheck.rows.length === 0) {
       console.log(`[ERROR] Database '${DB_NAME}' does not exist!`);
@@ -72,8 +69,8 @@ async function checkLambrkDatabase() {
 
     // Check for required tables
     const requiredTables = ['users', 'videos', 'video_qualities'];
-    const existingTables = tablesResult.rows.map(row => row.table_name);
-    const missingTables = requiredTables.filter(table => !existingTables.includes(table));
+    const existingTables = tablesResult.rows.map((row) => row.table_name);
+    const missingTables = requiredTables.filter((table) => !existingTables.includes(table));
 
     if (missingTables.length > 0) {
       console.log(`\n[WARN] Missing required tables: ${missingTables.join(', ')}`);
@@ -86,7 +83,8 @@ async function checkLambrkDatabase() {
     console.log('--- Table Details ---\n');
     for (const table of requiredTables) {
       if (existingTables.includes(table)) {
-        const columnsResult = await pool.query(`
+        const columnsResult = await pool.query(
+          `
           SELECT 
             column_name,
             data_type,
@@ -95,11 +93,13 @@ async function checkLambrkDatabase() {
           FROM information_schema.columns
           WHERE table_schema = 'public' AND table_name = $1
           ORDER BY ordinal_position;
-        `, [table]);
+        `,
+          [table],
+        );
 
         console.log(`Table: ${table}`);
         console.log(`Columns (${columnsResult.rows.length}):`);
-        columnsResult.rows.forEach(col => {
+        columnsResult.rows.forEach((col) => {
           const nullable = col.is_nullable === 'YES' ? 'NULL' : 'NOT NULL';
           const defaultVal = col.column_default ? ` DEFAULT ${col.column_default}` : '';
           console.log(`- ${col.column_name}: ${col.data_type} ${nullable}${defaultVal}`);
@@ -130,4 +130,3 @@ async function checkLambrkDatabase() {
 }
 
 checkLambrkDatabase();
-

@@ -1,14 +1,8 @@
-import { feedFilter, visibleAuthor } from "../../../utils/privacy";
-import { randomUUID } from "crypto";
-import { prisma } from "../../../config/prisma";
+import { visibleAuthor } from '../../../repositories/privacyRepository';
+import * as loopMixRankingRepo from '../repositories/loopMixRankingRepository';
+import { feedFilter } from '../../../utils/privacy';
+import { randomUUID } from 'crypto';
 
-/**
- * The LoopMix "For you" order: what the viewer likes and watches, plus a good deal of chance.
- * A ranked list is made once per scroll session and paged through, so pages never repeat or skip.
- */
-
-const NEWEST_POOL = 400;
-const TOP_POOL = 100;
 /** How much luck counts; higher shuffles more. */
 const RANDOMNESS = 3;
 /** Every nth clip is picked blind, so the feed keeps trying new things. */
@@ -25,7 +19,7 @@ export interface Candidate {
   createdAt: Date;
 }
 
-type Taste = Pick<Candidate, "userId" | "communityId" | "caption">;
+type Taste = Pick<Candidate, 'userId' | 'communityId' | 'caption'>;
 
 export interface Profile {
   authors: Map<string, number>;
@@ -45,8 +39,9 @@ const emptyProfile = (): Profile => ({
   blocked: new Set(),
 });
 
-const hashtags = (caption: string | null) =>
-  [...new Set((caption?.match(/#[\p{L}\p{N}_]+/gu) ?? []).map((t) => t.toLowerCase()))];
+const hashtags = (caption: string | null) => [
+  ...new Set((caption?.match(/#[\p{L}\p{N}_]+/gu) ?? []).map((t) => t.toLowerCase())),
+];
 
 export function learn(profile: Profile, post: Taste, weight: number) {
   const add = (map: Map<string, number>, key: string) => map.set(key, (map.get(key) ?? 0) + weight);
@@ -62,19 +57,14 @@ export const watchWeight = (completion: number) =>
 async function loadProfile(userId: string): Promise<Profile> {
   const profile = emptyProfile();
   const post = { select: { userId: true, communityId: true, caption: true } };
-  const latest = { orderBy: { createdAt: "desc" as const } };
+  const latest = { orderBy: { createdAt: 'desc' as const } };
 
   const [votes, saved, comments, views, follows] = await Promise.all([
-    prisma.vote.findMany({ where: { userId }, ...latest, take: 200, select: { postId: true, voteType: true, post } }),
-    prisma.savedPost.findMany({ where: { userId }, ...latest, take: 100, select: { post } }),
-    prisma.comment.findMany({ where: { userId, isDeleted: false }, ...latest, take: 100, select: { post } }),
-    prisma.reelView.findMany({
-      where: { userId },
-      orderBy: { updatedAt: "desc" },
-      take: 500,
-      select: { postId: true, completion: true, views: true, notInterested: true, post },
-    }),
-    prisma.follow.findMany({ where: { followerId: userId }, select: { followingId: true } }),
+    loopMixRankingRepo.listVotes(userId, latest, post),
+    loopMixRankingRepo.listSavedPosts(userId, latest, post),
+    loopMixRankingRepo.listComments(userId, latest, post),
+    loopMixRankingRepo.listReelViews(userId, post),
+    loopMixRankingRepo.listFollows(userId),
   ]);
 
   for (const v of votes) {
@@ -175,8 +165,8 @@ async function newSession(viewerId?: string) {
     ...(viewerId ? { reelViews: { none: { userId: viewerId, views: { gt: 0 } } } } : {}),
   };
   const [newest, top, profile] = await Promise.all([
-    prisma.post.findMany({ where, select, orderBy: { createdAt: "desc" }, take: NEWEST_POOL }),
-    prisma.post.findMany({ where, select, orderBy: { netScore: "desc" }, take: TOP_POOL }),
+    loopMixRankingRepo.listPosts(where, select),
+    loopMixRankingRepo.listPostsForNewSession(where, select),
     viewerId ? loadProfile(viewerId) : Promise.resolve(emptyProfile()),
   ]);
   const pool = [...new Map([...newest, ...top].map((c) => [c.id, c])).values()];
@@ -190,7 +180,7 @@ async function newSession(viewerId?: string) {
 
 /** The ids on one page. A cursor from a forgotten session (e.g. after a restart) starts a fresh one. */
 export async function forYouPage(cursor: string | undefined, limit: number, viewerId?: string) {
-  const [, id, from] = /^fy\.([0-9a-f-]+)\.(\d+)$/.exec(cursor ?? "") ?? [];
+  const [, id, from] = /^fy\.([0-9a-f-]+)\.(\d+)$/.exec(cursor ?? '') ?? [];
   const known = id ? sessions.get(id) : undefined;
   const { sessionId, session, offset } =
     known && known.viewerId === viewerId

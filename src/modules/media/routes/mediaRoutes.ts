@@ -1,7 +1,8 @@
-import { Router } from "express";
-import { uploadImage } from "../controllers/mediaController";
-import { authenticate } from "../../../middleware/authenticate";
-import multer from "multer";
+import { httpError } from '../../../utils/apiError';
+import { Router } from 'express';
+import { uploadImage } from '../controllers/mediaController';
+import { authenticate } from '../../../middleware/authenticate';
+import multer from 'multer';
 
 const router = Router();
 
@@ -13,14 +14,14 @@ const upload = multer({
   },
   fileFilter: (req, file, cb) => {
     // Accept only image files
-    if (file.mimetype.startsWith("image/")) {
+    if (file.mimetype.startsWith('image/')) {
       cb(null, true);
     } else {
-      cb(new Error("Only image files are allowed"));
+      cb(httpError(400, 'Only image files are allowed'));
     }
   },
 });
 
-router.post("/upload", authenticate, upload.single("image"), uploadImage);
+router.post('/upload', authenticate, upload.single('image'), uploadImage);
 
 export default router;

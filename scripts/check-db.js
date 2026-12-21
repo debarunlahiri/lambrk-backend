@@ -33,11 +33,8 @@ async function checkConnection() {
 
 async function checkDatabaseExists() {
   try {
-    const result = await adminPool.query(
-      "SELECT 1 FROM pg_database WHERE datname = $1",
-      [DB_NAME]
-    );
-    
+    const result = await adminPool.query('SELECT 1 FROM pg_database WHERE datname = $1', [DB_NAME]);
+
     if (result.rows.length > 0) {
       return { exists: true, message: `Database '${DB_NAME}' exists` };
     } else {
@@ -62,7 +59,7 @@ async function checkTableExists(tableName) {
     const result = await dbPool.query(
       `SELECT 1 FROM information_schema.tables 
        WHERE table_schema = 'public' AND table_name = $1`,
-      [tableName]
+      [tableName],
     );
     return result.rows.length > 0;
   } catch (error) {
@@ -73,27 +70,25 @@ async function checkTableExists(tableName) {
 async function checkRequiredTables() {
   const requiredTables = ['users', 'videos'];
   const results = {};
-  
+
   for (const table of requiredTables) {
     results[table] = await checkTableExists(table);
   }
-  
-  const allExist = requiredTables.every(table => results[table]);
-  const missingTables = requiredTables.filter(table => !results[table]);
-  
+
+  const allExist = requiredTables.every((table) => results[table]);
+  const missingTables = requiredTables.filter((table) => !results[table]);
+
   return {
     allExist,
     results,
     missingTables,
-    message: allExist 
-      ? 'All required tables exist' 
-      : `Missing tables: ${missingTables.join(', ')}`
+    message: allExist ? 'All required tables exist' : `Missing tables: ${missingTables.join(', ')}`,
   };
 }
 
 async function main() {
   const command = process.argv[2];
-  
+
   try {
     switch (command) {
       case 'check-connection':
@@ -101,25 +96,25 @@ async function main() {
         console.log(JSON.stringify(connResult));
         process.exit(connResult.success ? 0 : 1);
         break;
-        
+
       case 'check-database':
         const dbResult = await checkDatabaseExists();
         console.log(JSON.stringify(dbResult));
         process.exit(dbResult.exists ? 0 : 1);
         break;
-        
+
       case 'create-database':
         const createResult = await createDatabase();
         console.log(JSON.stringify(createResult));
         process.exit(createResult.success ? 0 : 1);
         break;
-        
+
       case 'check-tables':
         const tablesResult = await checkRequiredTables();
         console.log(JSON.stringify(tablesResult));
         process.exit(tablesResult.allExist ? 0 : 1);
         break;
-        
+
       default:
         console.log(JSON.stringify({ error: 'Unknown command' }));
         process.exit(1);
@@ -134,4 +129,3 @@ async function main() {
 }
 
 main();
-

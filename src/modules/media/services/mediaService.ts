@@ -1,6 +1,7 @@
-import sharp from "sharp";
-import { v4 as uuidv4 } from "uuid";
-import { saveUpload } from "../../../config/storage";
+import { httpError } from '../../../utils/apiError';
+import sharp from 'sharp';
+import { v4 as uuidv4 } from 'uuid';
+import { saveUpload } from '../../../config/storage';
 
 interface ProcessImageResult {
   url: string;
@@ -12,11 +13,8 @@ interface ProcessImageResult {
 }
 
 export class MediaService {
-  async processImageUpload(
-    file: Express.Multer.File,
-    userId: string,
-  ): Promise<ProcessImageResult> {
-    const isGif = file.mimetype === "image/gif";
+  async processImageUpload(file: Express.Multer.File, userId: string): Promise<ProcessImageResult> {
+    const isGif = file.mimetype === 'image/gif';
     const fileSize = file.size;
 
     // Get image metadata
@@ -26,12 +24,12 @@ export class MediaService {
 
     // Validate image dimensions
     if (width > 4096 || height > 4096) {
-      throw new Error("Image dimensions must be 4096x4096 or smaller");
+      throw httpError(400, 'Image dimensions must be 4096x4096 or smaller');
     }
 
     // Generate unique filenames
     const imageId = uuidv4();
-    const extension = isGif ? "gif" : "jpg";
+    const extension = isGif ? 'gif' : 'jpg';
     let thumbnailUrl: string | undefined;
 
     // Process main image
@@ -59,8 +57,8 @@ export class MediaService {
     if (!isGif) {
       const thumbnailBuffer = await sharp(file.buffer)
         .resize(200, 200, {
-          fit: "cover",
-          position: "center",
+          fit: 'cover',
+          position: 'center',
         })
         .jpeg({
           quality: 80,
@@ -68,19 +66,11 @@ export class MediaService {
         })
         .toBuffer();
 
-      thumbnailUrl = await saveUpload(
-        "thumbnails",
-        `${imageId}.jpg`,
-        thumbnailBuffer,
-      );
+      thumbnailUrl = await saveUpload('thumbnails', `${imageId}.jpg`, thumbnailBuffer);
     }
 
     // Stored on this server's disk (served at /uploads)
-    const imageUrl = await saveUpload(
-      "images",
-      `${imageId}.${extension}`,
-      processedImage,
-    );
+    const imageUrl = await saveUpload('images', `${imageId}.${extension}`, processedImage);
 
     return {
       url: imageUrl,
@@ -92,29 +82,27 @@ export class MediaService {
     };
   }
 
-  async validateImage(
-    buffer: Buffer,
-  ): Promise<{ isValid: boolean; error?: string }> {
+  async validateImage(buffer: Buffer): Promise<{ isValid: boolean; error?: string }> {
     try {
       const metadata = await sharp(buffer).metadata();
 
       // Check if it's actually an image
       if (!metadata.format) {
-        return { isValid: false, error: "Invalid file format" };
+        return { isValid: false, error: 'Invalid file format' };
       }
 
       // Check supported formats
-      const supportedFormats = ["jpeg", "jpg", "png", "gif", "webp"];
+      const supportedFormats = ['jpeg', 'jpg', 'png', 'gif', 'webp'];
       if (!supportedFormats.includes(metadata.format.toLowerCase())) {
         return {
           isValid: false,
-          error: `Unsupported format: ${metadata.format}. Supported formats: ${supportedFormats.join(", ")}`,
+          error: `Unsupported format: ${metadata.format}. Supported formats: ${supportedFormats.join(', ')}`,
         };
       }
 
       // Check file size (already validated by multer, but double-check)
       if (buffer.length > 15 * 1024 * 1024) {
-        return { isValid: false, error: "File size exceeds 15MB limit" };
+        return { isValid: false, error: 'File size exceeds 15MB limit' };
       }
 
       // Check dimensions
@@ -136,7 +124,7 @@ export class MediaService {
 
       return { isValid: true };
     } catch (error) {
-      return { isValid: false, error: "Invalid image file" };
+      return { isValid: false, error: 'Invalid image file' };
     }
   }
 
@@ -155,7 +143,7 @@ export class MediaService {
     // Medium size (800px max dimension)
     const mediumBuffer = await sharp(buffer)
       .resize(800, 800, {
-        fit: "inside",
+        fit: 'inside',
         withoutEnlargement: true,
       })
       .jpeg({ quality: 85, progressive: true })
@@ -164,8 +152,8 @@ export class MediaService {
     // Thumbnail (200px square)
     const thumbnailBuffer = await sharp(buffer)
       .resize(200, 200, {
-        fit: "cover",
-        position: "center",
+        fit: 'cover',
+        position: 'center',
       })
       .jpeg({ quality: 80 })
       .toBuffer();

@@ -4,6 +4,7 @@ One Node.js (Express, TypeScript) process and one PostgreSQL database (`lambrk`)
 
 ## Documentation
 
+- [Architecture](docs/ARCHITECTURE.md)
 - [API reference](docs/API.md)
 - [End-to-end encryption](docs/ENCRYPTION.md)
 - [Lightsail deployment](docs/LIGHTSAIL.md)
@@ -36,11 +37,20 @@ Keep `.env` and service account JSON files out of version control.
 
 | Folder | Holds |
 | --- | --- |
-| `src/modules/*` | One folder per feature (auth, posts, messages, e2ee, safety and so on) |
+| `src/modules/*` | One folder per feature, split into `routes/`, `controllers/`, `services/`, `repositories/` and `templates/` |
+| `src/repositories` | Database queries for code outside the modules |
 | `src/middleware` | Sign-in, age check, rate limits, security headers |
 | `src/realtime` | WebSocket |
 | `src/utils` | Encryption checks, privacy, karma, link previews |
 | `prisma/schema.prisma` | The database, source of truth |
+| `scripts/` | Database sync, checks and deployment |
+| `docs/` | Current docs; `docs/archive/` holds old notes |
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for what belongs in each layer.
+
+## Code style
+
+Prettier (`.prettierrc.json`) and `.editorconfig`. Run `npm run format`, or `npm run format:check` to only report.
 
 ## Jobs while running
 

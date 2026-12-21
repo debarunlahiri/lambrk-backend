@@ -1,11 +1,13 @@
-import { aiFeatureOn } from "../../ai/replyQuota";
-import { prisma } from "../../../config/prisma";
-import { v4 as uuidv4 } from "uuid";
-import fs from "fs";
-import path from "path";
-import sharp from "sharp";
-import { saveUpload, UPLOAD_DIR } from "../../../config/storage";
-import { embedQuery, indexCommunity, nearest } from "../../ai/embeddings";
+import { httpError } from '../../../utils/apiError';
+import * as communitiesRepo from '../repositories/communitiesRepository';
+import { aiFeatureOn } from '../../ai/services/replyQuotaService';
+
+import { v4 as uuidv4 } from 'uuid';
+import fs from 'fs';
+import path from 'path';
+import sharp from 'sharp';
+import { saveUpload, UPLOAD_DIR } from '../../../config/storage';
+import { embedQuery, indexCommunity, nearest } from '../../ai/services/embeddingService';
 
 interface CreateCommunityData {
   creatorId: string;
@@ -29,16 +31,8 @@ interface ListCommunitiesOptions {
   viewerId?: string;
 }
 
-/** Member count, plus the viewer's own membership row when signed in. */
-const membershipInclude = (viewerId?: string) => ({
-  _count: { select: { posts: true, members: true } },
-  members: { where: { userId: viewerId ?? "" }, select: { id: true } },
-});
-
 /** The creator is the community admin: always joined, and the only one who can edit it. */
-const toResponse = <
-  T extends { creatorId: string; _count: { posts: number; members: number }; members: unknown[] },
->(
+const toResponse = <T extends { creatorId: string; _count: { posts: number; members: number }; members: unknown[] }>(
   { _count, members, ...community }: T,
   viewerId?: string,
 ) => ({
@@ -51,15 +45,12 @@ const toResponse = <
 
 export class CommunitiesService {
   async createCommunity(data: CreateCommunityData) {
-    const { creatorId, name, displayName, description, iconFile, isPublic, rules, isRestricted, isOver18 } =
-      data;
+    const { creatorId, name, displayName, description, iconFile, isPublic, rules, isRestricted, isOver18 } = data;
 
-    const existingCommunity = await prisma.community.findUnique({
-      where: { name },
-    });
+    const existingCommunity = await communitiesRepo.findCommunity(name);
 
     if (existingCommunity) {
-      throw new Error("Community name already taken");
+      throw httpError(409, 'Community name already taken');
     }
 
     let iconUrl: string | undefined;
@@ -67,30 +58,17 @@ export class CommunitiesService {
       iconUrl = `https://cdn.lambrk.com/icons/${uuidv4()}.jpg`;
     }
 
-    const community = await prisma.community.create({
-      data: {
-        name,
-        displayName,
-        description,
-        iconUrl,
-        isPublic,
-        rules,
-        isRestricted,
-        isOver18,
-        creatorId,
-        members: { create: { userId: creatorId } },
-      },
-      include: {
-        creator: {
-          select: {
-            id: true,
-            username: true,
-            displayName: true,
-            avatarUrl: true,
-          },
-        },
-        ...membershipInclude(creatorId),
-      },
+    const community = await communitiesRepo.createCommunity(creatorId, {
+      name,
+      displayName,
+      description,
+      iconUrl,
+      isPublic,
+      rules,
+      isRestricted,
+      isOver18,
+      creatorId,
+      members: { create: { userId: creatorId } },
     });
 
     indexCommunity(community.id).catch(() => {});
@@ -98,20 +76,7 @@ export class CommunitiesService {
   }
 
   async getCommunityByName(name: string, viewerId?: string) {
-    const community = await prisma.community.findUnique({
-      where: { name },
-      include: {
-        creator: {
-          select: {
-            id: true,
-            username: true,
-            displayName: true,
-            avatarUrl: true,
-          },
-        },
-        ...membershipInclude(viewerId),
-      },
-    });
+    const community = await communitiesRepo.findCommunityForGetCommunityByName(name, viewerId);
 
     if (!community) {
       return null;
@@ -132,94 +97,51 @@ export class CommunitiesService {
       isOver18?: boolean;
     },
   ) {
-    const existing = await prisma.community.findUnique({
-      where: { id: communityId },
-      select: { creatorId: true },
-    });
+    const existing = await communitiesRepo.findCommunityForUpdateCommunity(communityId);
 
     if (!existing) {
-      throw Object.assign(new Error("Community not found"), { status: 404 });
+      throw Object.assign(new Error('Community not found'), { status: 404 });
     }
 
     if (existing.creatorId !== userId) {
-      throw Object.assign(new Error("Only the community admin can edit it"), { status: 403 });
+      throw Object.assign(new Error('Only the community admin can edit it'), { status: 403 });
     }
 
-    const community = await prisma.community.update({
-      where: { id: communityId },
-      data: changes,
-      include: {
-        creator: {
-          select: {
-            id: true,
-            username: true,
-            displayName: true,
-            avatarUrl: true,
-          },
-        },
-        ...membershipInclude(userId),
-      },
-    });
+    const community = await communitiesRepo.updateCommunity(communityId, changes, userId);
 
     indexCommunity(community.id).catch(() => {});
     return toResponse(community, userId);
   }
 
   /** Replaces the community icon or banner (resized; the old file is removed). */
-  async setImage(
-    communityId: string,
-    userId: string,
-    kind: "icon" | "banner",
-    file?: Express.Multer.File,
-  ) {
+  async setImage(communityId: string, userId: string, kind: 'icon' | 'banner', file?: Express.Multer.File) {
     if (!file) {
-      throw Object.assign(new Error("Choose a JPG, PNG or WebP image"), { status: 400 });
+      throw Object.assign(new Error('Choose a JPG, PNG or WebP image'), { status: 400 });
     }
 
-    const before = await prisma.community.findUnique({
-      where: { id: communityId },
-      select: { creatorId: true, iconUrl: true, bannerUrl: true },
-    });
+    const before = await communitiesRepo.findCommunityForSetImage(communityId);
 
     if (!before) {
-      throw Object.assign(new Error("Community not found"), { status: 404 });
+      throw Object.assign(new Error('Community not found'), { status: 404 });
     }
 
     if (before.creatorId !== userId) {
-      throw Object.assign(new Error("Only the community admin can edit it"), { status: 403 });
+      throw Object.assign(new Error('Only the community admin can edit it'), { status: 403 });
     }
 
     const buf = await sharp(file.path)
       .rotate()
-      .resize(
-        kind === "icon"
-          ? { width: 512, height: 512, fit: "cover" }
-          : { width: 1500, height: 600, fit: "cover" },
-      )
+      .resize(kind === 'icon' ? { width: 512, height: 512, fit: 'cover' } : { width: 1500, height: 600, fit: 'cover' })
       .jpeg({ quality: 85 })
       .toBuffer();
-    const url = await saveUpload("images", `community-${kind}-${uuidv4()}.jpg`, buf);
-    const field = kind === "icon" ? "iconUrl" : "bannerUrl";
+    const url = await saveUpload('images', `community-${kind}-${uuidv4()}.jpg`, buf);
+    const field = kind === 'icon' ? 'iconUrl' : 'bannerUrl';
 
-    const community = await prisma.community.update({
-      where: { id: communityId },
-      data: { [field]: url },
-      include: {
-        creator: {
-          select: {
-            id: true,
-            username: true,
-            displayName: true,
-            avatarUrl: true,
-          },
-        },
-        ...membershipInclude(userId),
-      },
-    });
+    const community = await communitiesRepo.updateCommunityForSetImage(communityId, field, url, userId);
 
     const old = before[field];
-    if (old && old.startsWith("/uploads/")) {
-      fs.rm(path.join(UPLOAD_DIR, old.replace("/uploads/", "")), { force: true }, () => {});
+    if (old && old.startsWith('/uploads/')) {
+      fs.rm(path.join(UPLOAD_DIR, old.replace('/uploads/', '')), { force: true }, () => {});
     }
 
     return toResponse(community, userId);
@@ -229,50 +151,33 @@ export class CommunitiesService {
     const { search, sort, cursor, limit, viewerId, owned } = options;
 
     // Your own are listed whether or not they're public.
-    const where: any =
-      owned && viewerId ? { creatorId: viewerId } : { isPublic: true };
+    const where: any = owned && viewerId ? { creatorId: viewerId } : { isPublic: true };
 
     if (search) {
       where.OR = [
-        { name: { contains: search, mode: "insensitive" } },
-        { displayName: { contains: search, mode: "insensitive" } },
-        { description: { contains: search, mode: "insensitive" } },
+        { name: { contains: search, mode: 'insensitive' } },
+        { displayName: { contains: search, mode: 'insensitive' } },
+        { description: { contains: search, mode: 'insensitive' } },
       ];
       // Also those that mean the same ("cricket" finds a community about IPL), when the AI is set up.
-      if (!cursor && (await aiFeatureOn(viewerId, "search"))) {
+      if (!cursor && (await aiFeatureOn(viewerId, 'search'))) {
         const q = await embedQuery(search);
-        const close = q ? await nearest("community", q, 10, 0.7) : [];
+        const close = q ? await nearest('community', q, 10, 0.7) : [];
         if (close.length) where.OR.push({ id: { in: close.map((c) => c.id) } });
       }
     }
 
-    let orderBy: any = { createdAt: "desc" };
+    let orderBy: any = { createdAt: 'desc' };
 
-    if (sort === "popular") {
-      orderBy = [{ posts: { _count: "desc" } }, { createdAt: "desc" }];
-    } else if (sort === "new") {
-      orderBy = { createdAt: "desc" };
-    } else if (sort === "name") {
-      orderBy = { displayName: "asc" };
+    if (sort === 'popular') {
+      orderBy = [{ posts: { _count: 'desc' } }, { createdAt: 'desc' }];
+    } else if (sort === 'new') {
+      orderBy = { createdAt: 'desc' };
+    } else if (sort === 'name') {
+      orderBy = { displayName: 'asc' };
     }
 
-    const communities = await prisma.community.findMany({
-      where,
-      orderBy,
-      take: limit + 1,
-      cursor: cursor ? { id: cursor } : undefined,
-      include: {
-        creator: {
-          select: {
-            id: true,
-            username: true,
-            displayName: true,
-            avatarUrl: true,
-          },
-        },
-        ...membershipInclude(viewerId),
-      },
-    });
+    const communities = await communitiesRepo.listCommunities(where, orderBy, limit, cursor, viewerId);
 
     const hasMore = communities.length > limit;
     const communitiesData = hasMore ? communities.slice(0, -1) : communities;
@@ -288,172 +193,96 @@ export class CommunitiesService {
   /** These communities, in the order given, shaped like the list. */
   async byIds(ids: string[], viewerId?: string) {
     if (!ids.length) return [];
-    const rows = await prisma.community.findMany({
-      where: { id: { in: ids } },
-      include: {
-        creator: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-        ...membershipInclude(viewerId),
-      },
-    });
+    const rows = await communitiesRepo.listCommunitiesForByIds(ids, viewerId);
     const byId = new Map(rows.map((r) => [r.id, r]));
     return ids.flatMap((id) => (byId.has(id) ? [toResponse(byId.get(id)!, viewerId)] : []));
   }
 
   async joinCommunity(communityId: string, userId: string) {
-    const community = await prisma.community.findUnique({
-      where: { id: communityId },
-      select: { creatorId: true, isPublic: true },
-    });
+    const community = await communitiesRepo.findCommunityForJoinCommunity(communityId);
 
     if (!community) {
-      throw Object.assign(new Error("Community not found"), { status: 404 });
+      throw Object.assign(new Error('Community not found'), { status: 404 });
     }
 
     if (!community.isPublic && community.creatorId !== userId) {
-      throw Object.assign(new Error("This community is private"), { status: 403 });
+      throw Object.assign(new Error('This community is private'), { status: 403 });
     }
 
-    const ban = await prisma.communityBan.findUnique({
-      where: { communityId_userId: { communityId, userId } },
-    });
+    const ban = await communitiesRepo.findCommunityBan(communityId, userId);
 
     if (ban) {
-      throw Object.assign(new Error("You are banned from this community"), { status: 403 });
+      throw Object.assign(new Error('You are banned from this community'), { status: 403 });
     }
 
     // Joining twice is a no-op.
-    await prisma.communityMember.upsert({
-      where: { communityId_userId: { communityId, userId } },
-      create: { communityId, userId },
-      update: {},
-    });
+    await communitiesRepo.upsertCommunityMember(communityId, userId);
   }
 
   async leaveCommunity(communityId: string, userId: string) {
-    const community = await prisma.community.findUnique({
-      where: { id: communityId },
-      select: { creatorId: true },
-    });
+    const community = await communitiesRepo.findCommunityForUpdateCommunity(communityId);
 
     if (community?.creatorId === userId) {
       throw Object.assign(new Error("The community admin can't leave"), { status: 400 });
     }
 
-    await prisma.communityMember.deleteMany({
-      where: { communityId, userId },
-    });
+    await communitiesRepo.deleteManyCommunityMembers(communityId, userId);
   }
 
-  async banUserFromCommunity(
-    communityId: string,
-    moderatorId: string,
-    targetUserId: string,
-    reason: string,
-  ) {
-    const community = await prisma.community.findUnique({
-      where: { id: communityId },
-      select: { creatorId: true },
-    });
+  async banUserFromCommunity(communityId: string, moderatorId: string, targetUserId: string, reason: string) {
+    const community = await communitiesRepo.findCommunityForUpdateCommunity(communityId);
 
     if (!community) {
-      throw new Error("Community not found");
+      throw httpError(404, 'Community not found');
     }
 
     if (community.creatorId !== moderatorId) {
-      throw new Error("Only community creator can ban users");
+      throw httpError(403, 'Only community creator can ban users');
     }
 
-    const existingBan = await prisma.communityBan.findUnique({
-      where: {
-        communityId_userId: {
-          communityId,
-          userId: targetUserId,
-        },
-      },
-    });
+    const existingBan = await communitiesRepo.findCommunityBanForBanUserFromCommunity(communityId, targetUserId);
 
     if (existingBan) {
-      throw new Error("User is already banned from this community");
+      throw httpError(409, 'User is already banned from this community');
     }
 
-    await prisma.communityBan.create({
-      data: {
-        communityId,
-        userId: targetUserId,
-        reason,
-      },
-    });
+    await communitiesRepo.createCommunityBan(communityId, targetUserId, reason);
 
-    await prisma.communityMember.deleteMany({
-      where: { communityId, userId: targetUserId },
-    });
+    await communitiesRepo.deleteManyCommunityMembersForBanUserFromCommunity(communityId, targetUserId);
   }
 
-  async unbanUserFromCommunity(
-    communityId: string,
-    moderatorId: string,
-    targetUserId: string,
-  ) {
-    const community = await prisma.community.findUnique({
-      where: { id: communityId },
-      select: { creatorId: true },
-    });
+  async unbanUserFromCommunity(communityId: string, moderatorId: string, targetUserId: string) {
+    const community = await communitiesRepo.findCommunityForUpdateCommunity(communityId);
 
     if (!community) {
-      throw new Error("Community not found");
+      throw httpError(404, 'Community not found');
     }
 
     if (community.creatorId !== moderatorId) {
-      throw new Error("Only community creator can unban users");
+      throw httpError(403, 'Only community creator can unban users');
     }
 
-    const ban = await prisma.communityBan.findUnique({
-      where: {
-        communityId_userId: {
-          communityId,
-          userId: targetUserId,
-        },
-      },
-    });
+    const ban = await communitiesRepo.findCommunityBanForBanUserFromCommunity(communityId, targetUserId);
 
     if (!ban) {
-      throw new Error("User is not banned from this community");
+      throw httpError(409, 'User is not banned from this community');
     }
 
-    await prisma.communityBan.delete({
-      where: { id: ban.id },
-    });
+    await communitiesRepo.deleteCommunityBan(ban.id);
   }
 
   async getCommunityBans(communityId: string, moderatorId: string) {
-    const community = await prisma.community.findUnique({
-      where: { id: communityId },
-      select: { creatorId: true },
-    });
+    const community = await communitiesRepo.findCommunityForUpdateCommunity(communityId);
 
     if (!community) {
-      throw new Error("Community not found");
+      throw httpError(404, 'Community not found');
     }
 
     if (community.creatorId !== moderatorId) {
-      throw new Error("Only community creator can view bans");
+      throw httpError(403, 'Only community creator can view bans');
     }
 
-    const bans = await prisma.communityBan.findMany({
-      where: { communityId },
-      include: {
-        user: {
-          select: {
-            id: true,
-            username: true,
-            displayName: true,
-            avatarUrl: true,
-            createdAt: true,
-          },
-        },
-      },
-      orderBy: { createdAt: "desc" },
-    });
+    const bans = await communitiesRepo.listCommunityBans(communityId);
 
     return bans;
   }

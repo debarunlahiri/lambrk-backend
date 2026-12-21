@@ -1,64 +1,35 @@
-import fs from "fs";
-import { canViewStories } from "../../../utils/storyAccess";
-import path from "path";
-import sharp from "sharp";
-import { v4 as uuidv4 } from "uuid";
-import { saveUpload, UPLOAD_DIR } from "../../../config/storage";
-import { prisma } from "../../../config/prisma";
-import { AuthService } from "../../auth/services/authService";
-import { notify } from "../../notifications/notify";
-import { canSee, isBlocked, PRIVACY_FIELDS, privacySelect } from "../../../utils/privacy";
+import * as usersRepo from '../repositories/usersRepository';
+import fs from 'fs';
+import { canViewStories } from '../../../utils/storyAccess';
+import path from 'path';
+import sharp from 'sharp';
+import { v4 as uuidv4 } from 'uuid';
+import { saveUpload, UPLOAD_DIR } from '../../../config/storage';
 
-const userSelect = {
-  id: true,
-  username: true,
-  displayName: true,
-  avatarUrl: true,
-  coverUrl: true,
-  bio: true,
-  location: true,
-  website: true,
-  karma: true,
-  createdAt: true,
-} as const;
+import { AuthService } from '../../auth/services/authService';
+import { notify } from '../../notifications/services/notifyService';
+import { canSee, isBlocked, PRIVACY_FIELDS } from '../../../utils/privacy';
 
-const fail = (status: number, message: string) =>
-  Object.assign(new Error(message), { status });
+const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
 
 /** Whether [authorId] has a story [viewerId] may watch, and one they haven't yet. */
 async function storyState(authorId: string, viewerId?: string) {
   if (!viewerId || !(await canViewStories(authorId, viewerId))) return { hasStory: false, storyUnseen: false };
-  const stories = await prisma.story.findMany({
-    where: { userId: authorId, expiresAt: { gt: new Date() } },
-    select: { views: { where: { viewerId }, select: { id: true } } },
-  });
+  const stories = await usersRepo.listStories(authorId, viewerId);
   return { hasStory: stories.length > 0, storyUnseen: stories.some((s) => !s.views.length) };
 }
 
 export class UsersService {
   /** Public profile with counts. postCount matches the profile grid (LoopMix clips are not in it). */
   async getProfile(username: string, viewerId?: string) {
-    const user = await prisma.user.findUnique({
-      where: { username },
-      select: { ...userSelect, ...privacySelect },
-    });
-    if (!user) throw fail(404, "User not found");
+    const user = await usersRepo.findUser(username);
+    if (!user) throw fail(404, 'User not found');
 
     const [postCount, followerCount, followingCount, mine] = await Promise.all([
-      prisma.post.count({ where: { userId: user.id, isLoopMix: false } }),
-      prisma.follow.count({ where: { followingId: user.id } }),
-      prisma.follow.count({ where: { followerId: user.id } }),
-      viewerId && viewerId !== user.id
-        ? prisma.follow.findUnique({
-            where: {
-              followerId_followingId: {
-                followerId: viewerId,
-                followingId: user.id,
-              },
-            },
-            select: { id: true },
-          })
-        : null,
+      usersRepo.countPosts(user.id),
+      usersRepo.countFollows(user.id),
+      usersRepo.countFollowsForGetProfile(user.id),
+      viewerId && viewerId !== user.id ? usersRepo.findFollow(viewerId, user.id) : null,
     ]);
     const isMe = viewerId === user.id;
     const {
@@ -73,13 +44,7 @@ export class UsersService {
       ...shown
     } = user;
     const allowed = isMe || !privateAccount || !!mine;
-    const requested =
-      !!viewerId &&
-      !mine &&
-      !!(await prisma.followRequest.findUnique({
-        where: { requesterId_targetId: { requesterId: viewerId, targetId: user.id } },
-        select: { id: true },
-      }));
+    const requested = !!viewerId && !mine && !!(await usersRepo.findFollowRequest(viewerId, user.id));
     return {
       ...shown,
       postCount,
@@ -101,97 +66,62 @@ export class UsersService {
 
   /** Turns "hide", "mute" or "block" on or off for another account. */
   async restrict(userId: string, targetId: string, kind: string, on: boolean) {
-    if (!["hide", "mute", "block", "restrict"].includes(kind)) throw fail(400, "Unknown action");
+    if (!['hide', 'mute', 'block', 'restrict'].includes(kind)) throw fail(400, 'Unknown action');
     if (userId === targetId) throw fail(400, "That's your own account");
-    const target = await prisma.user.findUnique({ where: { id: targetId }, select: { id: true } });
-    if (!target) throw fail(404, "User not found");
+    const target = await usersRepo.findUserForRestrict(targetId);
+    if (!target) throw fail(404, 'User not found');
     const key = { userId, targetId, kind };
     if (!on) {
-      await prisma.userRestriction.deleteMany({ where: key });
+      await usersRepo.deleteManyUserRestrictions(key);
       return;
     }
-    await prisma.userRestriction.upsert({
-      where: { userId_targetId_kind: key },
-      create: key,
-      update: {},
-    });
-    if (kind === "block") {
+    await usersRepo.upsertUserRestriction(key);
+    if (kind === 'block') {
       // Blocking also ends following, in both directions.
       const either = [
         { followerId: userId, followingId: targetId },
         { followerId: targetId, followingId: userId },
       ];
-      await prisma.follow.deleteMany({ where: { OR: either } });
-      await prisma.followRequest.deleteMany({
-        where: {
-          OR: [
-            { requesterId: userId, targetId },
-            { requesterId: targetId, targetId: userId },
-          ],
-        },
-      });
+      await usersRepo.deleteManyFollows(either);
+      await usersRepo.deleteManyFollowRequests(userId, targetId);
     }
   }
 
   async restrictions(userId: string) {
-    const rows = await prisma.userRestriction.findMany({
-      where: { userId },
-      orderBy: { createdAt: "desc" },
-      take: 200,
-      select: { kind: true, target: { select: userSelect } },
-    });
+    const rows = await usersRepo.listUserRestrictions(userId);
     return rows.map((r) => ({ kind: r.kind, user: r.target }));
   }
 
   async privacy(userId: string) {
-    return prisma.user.findUniqueOrThrow({ where: { id: userId }, select: privacySelect });
+    return usersRepo.getUser(userId);
   }
 
   async updatePrivacy(userId: string, input: Record<string, unknown>) {
     const data: Record<string, boolean> = {};
-    for (const field of PRIVACY_FIELDS)
-      if (typeof input[field] === "boolean") data[field] = input[field] as boolean;
-    if (!Object.keys(data).length) throw fail(400, "Nothing to change");
-    const settings = await prisma.user.update({
-      where: { id: userId },
-      data,
-      select: privacySelect,
-    });
+    for (const field of PRIVACY_FIELDS) if (typeof input[field] === 'boolean') data[field] = input[field] as boolean;
+    if (!Object.keys(data).length) throw fail(400, 'Nothing to change');
+    const settings = await usersRepo.updateUser(userId, data);
     // Going public lets everyone who was waiting in.
     if (data.privateAccount === false) {
-      const waiting = await prisma.followRequest.findMany({
-        where: { targetId: userId },
-        select: { requesterId: true },
-      });
-      await prisma.follow.createMany({
-        data: waiting.map((w) => ({ followerId: w.requesterId, followingId: userId })),
-        skipDuplicates: true,
-      });
-      await prisma.followRequest.deleteMany({ where: { targetId: userId } });
+      const waiting = await usersRepo.listFollowRequests(userId);
+      await usersRepo.createManyFollows(waiting, userId);
+      await usersRepo.deleteManyFollowRequestsForUpdatePrivacy(userId);
     }
     return settings;
   }
 
   async followRequests(userId: string) {
-    const rows = await prisma.followRequest.findMany({
-      where: { targetId: userId, requester: { isBanned: false } },
-      orderBy: { createdAt: "asc" },
-      take: 100,
-      select: { requester: { select: userSelect } },
-    });
+    const rows = await usersRepo.listFollowRequestsForFollowRequests(userId);
     return rows.map((r) => r.requester);
   }
 
   async answerFollowRequest(userId: string, requesterId: string, approve: boolean) {
     const key = { requesterId, targetId: userId };
-    const { count } = await prisma.followRequest.deleteMany({ where: key });
+    const { count } = await usersRepo.deleteManyFollowRequestsForAnswerFollowRequest(key);
     // Taken back already: nothing to let in.
     if (count && approve) {
-      await prisma.follow.createMany({
-        data: [{ followerId: requesterId, followingId: userId }],
-        skipDuplicates: true,
-      });
-      notify({ type: "follow_approved", actorId: userId, recipientId: requesterId });
+      await usersRepo.createManyFollowsForAnswerFollowRequest(requesterId, userId);
+      notify({ type: 'follow_approved', actorId: userId, recipientId: requesterId });
     }
   }
 
@@ -206,197 +136,122 @@ export class UsersService {
       website?: unknown;
     },
   ) {
-    const clean = (v: unknown, max: number) =>
-      typeof v === "string" ? v.trim().slice(0, max) : "";
+    const clean = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
     const displayName = clean(input.displayName, 50);
-    if (!displayName) throw fail(400, "Display name is required");
+    if (!displayName) throw fail(400, 'Display name is required');
     let website = clean(input.website, 100);
-    if (website && !/^https?:\/\//i.test(website))
-      website = `https://${website}`;
+    if (website && !/^https?:\/\//i.test(website)) website = `https://${website}`;
     if (website) {
       try {
         new URL(website);
       } catch {
-        throw fail(400, "That website address is not valid");
+        throw fail(400, 'That website address is not valid');
       }
     }
     // A new username: same rules as at sign-up, unique ignoring case. Sending the current one changes nothing.
     let username: string | undefined;
     const wanted = clean(input.username, 30);
     if (wanted) {
-      const me = await prisma.user.findUnique({ where: { id: userId }, select: { username: true } });
-      if (!me) throw fail(404, "User not found");
+      const me = await usersRepo.findUserForUpdateProfile(userId);
+      if (!me) throw fail(404, 'User not found');
       if (wanted !== me.username) {
         if (!AuthService.USERNAME_RE.test(wanted)) {
-          throw fail(400, "Use 3-30 letters, numbers or underscores for your username");
+          throw fail(400, 'Use 3-30 letters, numbers or underscores for your username');
         }
         const sameName = wanted.toLowerCase() === me.username.toLowerCase();
         if (!sameName) {
-          const taken = await prisma.user.findFirst({
-            where: { id: { not: userId }, username: { equals: wanted, mode: "insensitive" } },
-            select: { id: true },
-          });
+          const taken = await usersRepo.findFirstUser(userId, wanted);
           if (taken || AuthService.RESERVED.has(wanted.toLowerCase())) {
-            throw fail(409, "That username is already taken");
+            throw fail(409, 'That username is already taken');
           }
         }
         username = wanted;
       }
     }
-    return prisma.user.update({
-      where: { id: userId },
-      data: {
-        ...(username ? { username } : {}),
-        displayName,
-        bio: clean(input.bio, 160) || null,
-        location: clean(input.location, 60) || null,
-        website: website || null,
-      },
-      select: userSelect,
+    return usersRepo.updateUserForUpdateProfile(userId, {
+      ...(username ? { username } : {}),
+      displayName,
+      bio: clean(input.bio, 160) || null,
+      location: clean(input.location, 60) || null,
+      website: website || null,
     });
   }
 
   /** Replaces the profile picture or cover photo (resized; the old file is removed). */
-  async setImage(
-    userId: string,
-    kind: "avatar" | "cover",
-    file?: Express.Multer.File,
-  ) {
-    if (!file) throw fail(400, "Choose a JPG, PNG or WebP image");
+  async setImage(userId: string, kind: 'avatar' | 'cover', file?: Express.Multer.File) {
+    if (!file) throw fail(400, 'Choose a JPG, PNG or WebP image');
     const buf = await sharp(file.path)
       .rotate()
       .resize(
-        kind === "avatar"
-          ? { width: 512, height: 512, fit: "cover" }
-          : { width: 1500, height: 600, fit: "cover" },
+        kind === 'avatar' ? { width: 512, height: 512, fit: 'cover' } : { width: 1500, height: 600, fit: 'cover' },
       )
       .jpeg({ quality: 85 })
       .toBuffer();
-    const url = await saveUpload("images", `${kind}-${uuidv4()}.jpg`, buf);
-    const field = kind === "avatar" ? "avatarUrl" : "coverUrl";
-    const before = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { avatarUrl: true, coverUrl: true },
-    });
-    const user = await prisma.user.update({
-      where: { id: userId },
-      data: { [field]: url },
-      select: userSelect,
-    });
+    const url = await saveUpload('images', `${kind}-${uuidv4()}.jpg`, buf);
+    const field = kind === 'avatar' ? 'avatarUrl' : 'coverUrl';
+    const before = await usersRepo.findUserForSetImage(userId);
+    const user = await usersRepo.updateUserForSetImage(userId, field, url);
     const old = before?.[field];
-    if (old && old.startsWith("/uploads/"))
-      fs.rm(
-        path.join(UPLOAD_DIR, old.replace("/uploads/", "")),
-        { force: true },
-        () => {},
-      );
+    if (old && old.startsWith('/uploads/'))
+      fs.rm(path.join(UPLOAD_DIR, old.replace('/uploads/', '')), { force: true }, () => {});
     return user;
   }
 
   /** Idempotent: following someone you already follow is a no-op. */
   async setFollowing(viewerId: string, targetId: string, follow: boolean) {
     if (viewerId === targetId) throw fail(400, "You can't follow yourself");
-    const target = await prisma.user.findUnique({
-      where: { id: targetId },
-      select: { id: true, privateAccount: true, hideFollowButton: true },
-    });
-    if (!target) throw fail(404, "User not found");
+    const target = await usersRepo.findUserForSetFollowing(targetId);
+    if (!target) throw fail(404, 'User not found');
 
     let requested = false;
-    if (follow && (await isBlocked(viewerId, targetId)))
-      throw fail(403, "You can't follow this account");
+    if (follow && (await isBlocked(viewerId, targetId))) throw fail(403, "You can't follow this account");
     if (follow) {
-      const already = await prisma.follow.findUnique({
-        where: {
-          followerId_followingId: {
-            followerId: viewerId,
-            followingId: targetId,
-          },
-        },
-        select: { id: true },
-      });
-      if (!already && target.hideFollowButton)
-        throw fail(403, "This account doesn't take new followers");
+      const already = await usersRepo.findFollowForSetFollowing(viewerId, targetId);
+      if (!already && target.hideFollowButton) throw fail(403, "This account doesn't take new followers");
       if (!already && target.privateAccount) {
         const key = { requesterId: viewerId, targetId };
-        const asked = await prisma.followRequest.findUnique({
-          where: { requesterId_targetId: key },
-        });
+        const asked = await usersRepo.findFollowRequestForSetFollowing(key);
         if (!asked) {
-          await prisma.followRequest.create({ data: key });
-          notify({ type: "follow_request", actorId: viewerId, recipientId: targetId });
+          await usersRepo.createFollowRequest(key);
+          notify({ type: 'follow_request', actorId: viewerId, recipientId: targetId });
         }
         requested = true;
-      } else await prisma.follow.upsert({
-        where: {
-          followerId_followingId: {
-            followerId: viewerId,
-            followingId: targetId,
-          },
-        },
-        create: { followerId: viewerId, followingId: targetId },
-        update: {},
-      });
+      } else await usersRepo.upsertFollow(viewerId, targetId);
       if (!already && !requested)
         notify({
-          type: "user_follow",
+          type: 'user_follow',
           actorId: viewerId,
           recipientId: targetId,
         });
     } else {
-      await prisma.follow.deleteMany({
-        where: { followerId: viewerId, followingId: targetId },
-      });
-      await prisma.followRequest.deleteMany({
-        where: { requesterId: viewerId, targetId },
-      });
+      await usersRepo.deleteManyFollowsForSetFollowing(viewerId, targetId);
+      await usersRepo.deleteManyFollowRequestsForSetFollowing(viewerId, targetId);
     }
-    const followerCount = await prisma.follow.count({
-      where: { followingId: targetId },
-    });
+    const followerCount = await usersRepo.countFollowsForSetFollowing(targetId);
     return { following: follow && !requested, requested, followerCount };
   }
 
   /** kind "followers": people who follow userId. kind "following": people userId follows. */
   async list(
-    kind: "followers" | "following",
+    kind: 'followers' | 'following',
     userId: string,
     opts: { cursor?: string; limit: number; viewerId?: string },
   ) {
-    const isFollowers = kind === "followers";
+    const isFollowers = kind === 'followers';
     if (opts.viewerId !== userId) {
-      const owner = await prisma.user.findUnique({
-        where: { id: userId },
-        select: { hideFollowerList: true, hideFollowingList: true },
-      });
-      if (!owner) throw fail(404, "User not found");
+      const owner = await usersRepo.findUserForList(userId);
+      if (!owner) throw fail(404, 'User not found');
       const hidden = isFollowers ? owner.hideFollowerList : owner.hideFollowingList;
-      if (hidden || !(await canSee(userId, opts.viewerId)))
-        throw fail(403, "This list is private");
+      if (hidden || !(await canSee(userId, opts.viewerId))) throw fail(403, 'This list is private');
     }
-    const rows = await prisma.follow.findMany({
-      where: isFollowers ? { followingId: userId } : { followerId: userId },
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: opts.limit + 1,
-      ...(opts.cursor ? { cursor: { id: opts.cursor }, skip: 1 } : {}),
-      include: {
-        follower: { select: userSelect },
-        following: { select: userSelect },
-      },
-    });
+    const rows = await usersRepo.listFollows(isFollowers, userId, opts.limit, opts.cursor);
     const hasMore = rows.length > opts.limit;
     const page = hasMore ? rows.slice(0, opts.limit) : rows;
     const people = page.map((r) => (isFollowers ? r.follower : r.following));
 
     const followedByViewer = new Set<string>();
     if (opts.viewerId && people.length) {
-      const mine = await prisma.follow.findMany({
-        where: {
-          followerId: opts.viewerId,
-          followingId: { in: people.map((p) => p.id) },
-        },
-        select: { followingId: true },
-      });
+      const mine = await usersRepo.listFollowsForList(opts.viewerId, people);
       mine.forEach((m) => followedByViewer.add(m.followingId));
     }
 

@@ -1,8 +1,9 @@
-import type { Server } from "http";
-import { WebSocketServer, WebSocket } from "ws";
-import { prisma } from "../config/prisma";
-import { verifyAccessToken } from "../modules/auth/utils/crypto";
-import { arrived, isConnected, left } from "../utils/presence";
+import * as socketRepo from '../repositories/socketRepository';
+import type { Server } from 'http';
+import { WebSocketServer, WebSocket } from 'ws';
+
+import { verifyAccessToken } from '../modules/auth/utils/crypto';
+import { arrived, isConnected, left } from '../utils/presence';
 
 /**
  * One socket per signed-in app. Mostly "look again" nudges:
@@ -25,14 +26,10 @@ const LEAVE_GRACE_MS = 5_000;
 async function announce(userId: string) {
   const others = [...clients.keys()].filter((id) => id !== userId);
   if (!others.length) return;
-  const rows = await prisma.conversationMember.findMany({
-    where: { userId: { in: others }, conversation: { members: { some: { userId } } } },
-    select: { userId: true },
-    distinct: ["userId"],
-  });
-  for (const r of rows) emitToUser(r.userId, { t: "presence" });
+  const rows = await socketRepo.listConversationMembers(others, userId);
+  for (const r of rows) emitToUser(r.userId, { t: 'presence' });
 }
-const tell = (userId: string) => announce(userId).catch((e) => console.error("Could not announce presence:", e));
+const tell = (userId: string) => announce(userId).catch((e) => console.error('Could not announce presence:', e));
 
 /** More than this from one socket in ten seconds is a runaway or an attack. */
 const MAX_PER_10S = 60;
@@ -45,23 +42,23 @@ export const onLocation = (handler: MoveLocation) => {
 };
 
 export function attachSocket(server: Server) {
-  const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 64 * 1024 });
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
 
-  wss.on("connection", (socket, request) => {
+  wss.on('connection', (socket, request) => {
     // The token travels in the header of the upgrade request, never in the URL (URLs end up in logs).
-    const header = String(request.headers.authorization ?? "");
+    const header = String(request.headers.authorization ?? '');
     const token = header.substring(7);
     let userId: string;
     try {
-      if (!header.startsWith("Bearer ")) throw new Error("no token");
+      if (!header.startsWith('Bearer ')) throw new Error('no token');
       userId = verifyAccessToken(token).userId;
     } catch {
-      socket.close(4401, "Unauthorized");
+      socket.close(4401, 'Unauthorized');
       return;
     }
     const mine = clients.get(userId) ?? new Set();
     // A few devices each; more than that is a runaway or an attack.
-    if (mine.size >= 8) return socket.close(4429, "Too many connections");
+    if (mine.size >= 8) return socket.close(4429, 'Too many connections');
     mine.add(socket);
     clients.set(userId, mine);
     const wasAway = !isConnected(userId);
@@ -69,10 +66,10 @@ export function attachSocket(server: Server) {
     if (wasAway) tell(userId);
 
     let alive = true;
-    socket.on("pong", () => (alive = true));
+    socket.on('pong', () => (alive = true));
     let since = Date.now();
     let received = 0;
-    socket.on("message", async (data) => {
+    socket.on('message', async (data) => {
       if (Date.now() - since > 10_000) [since, received] = [Date.now(), 0];
       if (++received > MAX_PER_10S) return socket.terminate();
       let body: any;
@@ -81,25 +78,25 @@ export function attachSocket(server: Server) {
       } catch {
         return;
       }
-      if (body?.t !== "loc" || typeof body.m !== "string" || !moveLocation) return;
+      if (body?.t !== 'loc' || typeof body.m !== 'string' || !moveLocation) return;
       // A socket outlives its token; one that has run out may not write.
       try {
         verifyAccessToken(token);
       } catch {
-        return socket.close(4401, "Unauthorized");
+        return socket.close(4401, 'Unauthorized');
       }
       const ok = await moveLocation(userId, body.m, body).then(
         () => true,
         () => false, // the app tries again over HTTP, which says why
       );
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "loc-ack", m: body.m, ok }));
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: 'loc-ack', m: body.m, ok }));
     });
     const beat = setInterval(() => {
       if (!alive) return socket.terminate();
       alive = false;
       socket.ping();
     }, 30_000);
-    socket.on("close", () => {
+    socket.on('close', () => {
       clearInterval(beat);
       mine.delete(socket);
       if (mine.size || clients.get(userId) !== mine) return;
@@ -110,8 +107,8 @@ export function attachSocket(server: Server) {
         tell(userId);
       }, LEAVE_GRACE_MS);
     });
-    socket.on("error", () => socket.terminate());
-    socket.send(JSON.stringify({ t: "hello" }));
+    socket.on('error', () => socket.terminate());
+    socket.send(JSON.stringify({ t: 'hello' }));
   });
   return wss;
 }
@@ -130,10 +127,7 @@ export async function emitToConversation(
   exceptUserId?: string,
 ) {
   if (!clients.size) return;
-  const members = await prisma.conversationMember.findMany({
-    where: { conversationId },
-    select: { userId: true },
-  });
+  const members = await socketRepo.listConversationMembersForEmitToConversation(conversationId);
   for (const m of members) {
     if (m.userId !== exceptUserId) emitToUser(m.userId, { ...event, c: conversationId });
   }

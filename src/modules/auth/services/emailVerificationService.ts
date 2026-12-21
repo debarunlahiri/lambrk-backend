@@ -1,13 +1,11 @@
-import crypto from "crypto";
-import type { Request } from "express";
-import { prisma } from "../../../config/prisma";
-import { sendMail, verificationEmail } from "../../mail/mailService";
+import * as emailVerificationRepo from '../repositories/emailVerificationRepository';
+import { OTP_LENGTH, OTP_TTL_MS } from '../repositories/emailVerificationRepository';
+import type { OtpPurpose } from '../types';
+import crypto from 'crypto';
+import type { Request } from 'express';
 
-export type OtpPurpose = "SIGNUP" | "LOGIN" | "RESEND" | "ADD_EMAIL" | "CHANGE_EMAIL";
-
-const OTP_LENGTH = 6;
-const OTP_TTL_MS = 10 * 60 * 1000;
-const MAX_ATTEMPTS = 5;
+import { sendMail } from '../../mail/services/mailService';
+import { verificationEmail } from '../../mail/templates/verificationEmail';
 const RESEND_COOLDOWN_MS = 60 * 1000;
 const MAX_SENDS_PER_HOUR = 5;
 const GRACE_DAYS = Number(process.env.EMAIL_VERIFY_GRACE_DAYS || 3);
@@ -23,33 +21,31 @@ export interface RequestContext {
 }
 export const contextOf = (req: Request): RequestContext => ({
   ip: (req.ip || req.socket?.remoteAddress || null)?.slice(0, 64) ?? null,
-  userAgent: req.headers["user-agent"]?.toString().slice(0, 255) ?? null,
+  userAgent: req.headers['user-agent']?.toString().slice(0, 255) ?? null,
 });
 
-export const normalizeEmail = (raw: unknown): string => (typeof raw === "string" ? raw.trim().toLowerCase() : "");
+export const normalizeEmail = (raw: unknown): string => (typeof raw === 'string' ? raw.trim().toLowerCase() : '');
 export const isValidEmail = (e: string) => e.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
 export function maskEmail(email: string): string {
-  const [name, domain = ""] = email.split("@");
-  return `${name.slice(0, 1)}${"*".repeat(Math.max(1, Math.min(name.length - 1, 6)))}@${domain}`;
+  const [name, domain = ''] = email.split('@');
+  return `${name.slice(0, 1)}${'*'.repeat(Math.max(1, Math.min(name.length - 1, 6)))}@${domain}`;
 }
 
 /** The code is never stored; only this keyed hash, tied to the code's own row and address. */
 function hashCode(code: string, otpId: string, email: string): string {
-  const key = process.env.OTP_SECRET || process.env.JWT_SECRET || "otp-secret-change-in-production";
-  return crypto.createHmac("sha256", key).update(`${otpId}:${email}:${code}`).digest("hex");
+  const key = process.env.OTP_SECRET || process.env.JWT_SECRET || 'otp-secret-change-in-production';
+  return crypto.createHmac('sha256', key).update(`${otpId}:${email}:${code}`).digest('hex');
 }
 
 const sameHash = (a: string, b: string) => {
-  const x = Buffer.from(a, "hex");
-  const y = Buffer.from(b, "hex");
+  const x = Buffer.from(a, 'hex');
+  const y = Buffer.from(b, 'hex');
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
 
 /** Milestones for the account's verification deadline. */
 export const graceEndsAt = () => new Date(Date.now() + GRACE_DAYS * 24 * 60 * 60 * 1000);
-/** A brand-new sign-up has no grace: it must verify before its first sign-in. */
-export const NO_GRACE = new Date(0);
 
 export interface VerificationState {
   verified: boolean;
@@ -83,44 +79,33 @@ export class EmailVerificationService {
    */
   async issue(userId: string, email: string, purpose: OtpPurpose, ctx: RequestContext, userName?: string | null) {
     const now = Date.now();
-    const last = await prisma.emailOtp.findFirst({
-      where: { userId },
-      orderBy: { createdAt: "desc" },
-      select: { createdAt: true, sequence: true, status: true },
-    });
+    const last = await emailVerificationRepo.findFirstEmailOtp(userId);
     if (last && now - last.createdAt.getTime() < RESEND_COOLDOWN_MS) {
       const wait = Math.ceil((RESEND_COOLDOWN_MS - (now - last.createdAt.getTime())) / 1000);
       throw fail(429, `Please wait ${wait}s before asking for another code`, { retryAfterSeconds: wait });
     }
-    const lastHour = await prisma.emailOtp.count({ where: { userId, createdAt: { gt: new Date(now - 3_600_000) } } });
+    const lastHour = await emailVerificationRepo.countEmailOtps(userId, now);
     if (lastHour >= MAX_SENDS_PER_HOUR) {
-      throw fail(429, "Too many codes requested. Try again in an hour.", { retryAfterSeconds: 3600 });
+      throw fail(429, 'Too many codes requested. Try again in an hour.', { retryAfterSeconds: 3600 });
     }
 
     const id = crypto.randomUUID();
-    const code = crypto.randomInt(0, 10 ** OTP_LENGTH).toString().padStart(OTP_LENGTH, "0");
+    const code = crypto
+      .randomInt(0, 10 ** OTP_LENGTH)
+      .toString()
+      .padStart(OTP_LENGTH, '0');
     // Only one live code per account: older ones stop working the moment a new one is issued.
-    const [, otp] = await prisma.$transaction([
-      prisma.emailOtp.updateMany({
-        where: { userId, status: "PENDING" },
-        data: { status: "SUPERSEDED", supersededAt: new Date() },
-      }),
-      prisma.emailOtp.create({
-        data: {
-          id,
-          userId,
-          email,
-          purpose,
-          codeHash: hashCode(code, id, email),
-          codeLength: OTP_LENGTH,
-          maxAttempts: MAX_ATTEMPTS,
-          sequence: (last?.sequence ?? 0) + 1,
-          expiresAt: new Date(now + OTP_TTL_MS),
-          requestIp: ctx.ip,
-          userAgent: ctx.userAgent,
-        },
-      }),
-    ]);
+    const [, otp] = await emailVerificationRepo.transactionForEmailVerification(
+      userId,
+      id,
+      email,
+      purpose,
+      hashCode(code, id, email),
+      last?.sequence,
+      now,
+      ctx.ip,
+      ctx.userAgent,
+    );
 
     // The first try runs now, so a wrong SMTP setting shows up in this request's log; retries run in the background.
     this.deliver(otp.id, email, code, userName).catch(() => {});
@@ -136,27 +121,13 @@ export class EmailVerificationService {
     const mail = verificationEmail(code, OTP_TTL_MS / 60_000, name);
     try {
       const sent = await sendMail(email, mail.subject, mail.text, mail.html);
-      await prisma.emailOtp.update({
-        where: { id: otpId },
-        data: {
-          sendStatus: "SENT",
-          sendAttempts: attempt,
-          sentAt: new Date(),
-          mailMessageId: sent.messageId,
-          lastSendError: sent.delivered ? null : "SMTP not configured: written to the server log",
-        },
-      });
+      await emailVerificationRepo.updateEmailOtp(otpId, attempt, sent.messageId, sent.delivered);
     } catch (e: any) {
       console.error(`[mail] verification email to ${email} failed (attempt ${attempt}):`, e?.message || e);
-      const current = await prisma.emailOtp.findUnique({ where: { id: otpId }, select: { status: true, expiresAt: true } });
-      const stillUseful = current?.status === "PENDING" && current.expiresAt.getTime() > Date.now();
+      const current = await emailVerificationRepo.findEmailOtp(otpId);
+      const stillUseful = current?.status === 'PENDING' && current.expiresAt.getTime() > Date.now();
       const giveUp = attempt >= MAIL_MAX_ATTEMPTS || !stillUseful;
-      await prisma.emailOtp
-        .update({
-          where: { id: otpId },
-          data: { sendStatus: giveUp ? "FAILED" : "QUEUED", sendAttempts: attempt, lastSendError: String(e?.message || e).slice(0, 500) },
-        })
-        .catch(() => {});
+      await emailVerificationRepo.updateEmailOtpForDeliver(otpId, giveUp, attempt, e?.message, e).catch(() => {});
       if (!giveUp) {
         const delay = Math.min(30_000 * 2 ** (attempt - 1), 3_600_000);
         setTimeout(() => this.deliver(otpId, email, code, name, attempt + 1).catch(() => {}), delay).unref();
@@ -169,69 +140,53 @@ export class EmailVerificationService {
    * address the code went to). Throws 400 with `attemptsLeft` on a wrong code, 429 once locked.
    */
   async verify(userId: string, code: string, ctx: RequestContext) {
-    const otp = await prisma.emailOtp.findFirst({
-      where: { userId, status: "PENDING" },
-      orderBy: { createdAt: "desc" },
-    });
-    if (!otp) throw fail(400, "There is no code waiting. Ask for a new one.", { code: "NO_OTP" });
+    const otp = await emailVerificationRepo.findFirstEmailOtpForVerify(userId);
+    if (!otp) throw fail(400, 'There is no code waiting. Ask for a new one.', { code: 'NO_OTP' });
 
     const log = (success: boolean, reason: string) =>
-      prisma.emailOtpAttempt.create({ data: { otpId: otp.id, success, reason, ip: ctx.ip, userAgent: ctx.userAgent } });
+      emailVerificationRepo.createEmailOtpAttempt(otp.id, success, reason, ctx.ip, ctx.userAgent);
 
     if (otp.expiresAt.getTime() <= Date.now()) {
-      await prisma.emailOtp.update({ where: { id: otp.id }, data: { status: "EXPIRED" } });
-      await log(false, "EXPIRED");
-      throw fail(400, "That code has expired. Ask for a new one.", { code: "OTP_EXPIRED" });
+      await emailVerificationRepo.updateEmailOtpForVerify(otp.id);
+      await log(false, 'EXPIRED');
+      throw fail(400, 'That code has expired. Ask for a new one.', { code: 'OTP_EXPIRED' });
     }
     if (otp.attempts >= otp.maxAttempts) {
-      await prisma.emailOtp.update({ where: { id: otp.id }, data: { status: "LOCKED", lockedAt: new Date() } });
-      await log(false, "LOCKED");
-      throw fail(429, "Too many wrong codes. Ask for a new one.", { code: "OTP_LOCKED" });
+      await emailVerificationRepo.updateEmailOtpForVerifyById(otp.id);
+      await log(false, 'LOCKED');
+      throw fail(429, 'Too many wrong codes. Ask for a new one.', { code: 'OTP_LOCKED' });
     }
 
-    const supplied = (code || "").replace(/\s+/g, "");
+    const supplied = (code || '').replace(/\s+/g, '');
     if (!/^\d{6}$/.test(supplied) || !sameHash(hashCode(supplied, otp.id, otp.email), otp.codeHash)) {
       const attempts = otp.attempts + 1;
       const locked = attempts >= otp.maxAttempts;
-      await prisma.emailOtp.update({
-        where: { id: otp.id },
-        data: { attempts, ...(locked ? { status: "LOCKED", lockedAt: new Date() } : {}) },
-      });
-      await log(false, locked ? "LOCKED" : "WRONG_CODE");
-      if (locked) throw fail(429, "Too many wrong codes. Ask for a new one.", { code: "OTP_LOCKED" });
-      throw fail(400, "That code isn't right", { code: "OTP_WRONG", attemptsLeft: otp.maxAttempts - attempts });
+      await emailVerificationRepo.recordFailedOtpAttempt(otp.id, attempts, locked);
+      await log(false, locked ? 'LOCKED' : 'WRONG_CODE');
+      if (locked) throw fail(429, 'Too many wrong codes. Ask for a new one.', { code: 'OTP_LOCKED' });
+      throw fail(400, "That code isn't right", { code: 'OTP_WRONG', attemptsLeft: otp.maxAttempts - attempts });
     }
 
     // Someone else may have verified this address while the code was waiting.
-    const taken = await prisma.user.findFirst({
-      where: { id: { not: userId }, email: { equals: otp.email, mode: "insensitive" }, emailVerifiedAt: { not: null } },
-      select: { id: true },
-    });
-    if (taken) throw fail(409, "That email is already used by another account");
+    const taken = await emailVerificationRepo.findFirstUser(userId, otp.email);
+    if (taken) throw fail(409, 'That email is already used by another account');
 
     const now = new Date();
-    await prisma.$transaction([
-      prisma.emailOtp.update({
-        where: { id: otp.id },
-        data: { status: "VERIFIED", verifiedAt: now, attempts: otp.attempts + 1 },
-      }),
-      prisma.emailOtpAttempt.create({
-        data: { otpId: otp.id, success: true, reason: "OK", ip: ctx.ip, userAgent: ctx.userAgent },
-      }),
-      prisma.user.update({
-        where: { id: userId },
-        data: { email: otp.email, emailVerifiedAt: now, emailVerifyBy: null },
-      }),
-    ]);
+    await emailVerificationRepo.transactionForVerify(
+      otp.id,
+      now,
+      otp.attempts,
+      ctx.ip,
+      ctx.userAgent,
+      userId,
+      otp.email,
+    );
     return { email: otp.email, purpose: otp.purpose };
   }
 
   /** Housekeeping: codes nobody used stop being "pending". */
   async expireOld() {
-    await prisma.emailOtp.updateMany({
-      where: { status: "PENDING", expiresAt: { lt: new Date() } },
-      data: { status: "EXPIRED" },
-    });
+    await emailVerificationRepo.updateManyEmailOtps();
   }
 }
 
@@ -242,22 +197,11 @@ export const emailVerification = new EmailVerificationService();
  * the upgrade; Google accounts count as verified; abandoned, never-verified sign-ups are removed after a day.
  */
 export async function prepareEmailVerification() {
-  await prisma.$executeRaw`
-    UPDATE users SET email_verified_at = created_at
-    WHERE email_verified_at IS NULL AND firebase_uid IS NOT NULL`;
+  await emailVerificationRepo.executeForPrepareEmailVerification();
   const grace = graceEndsAt();
-  const legacy = await prisma.user.updateMany({
-    where: { emailVerifiedAt: null, emailVerifyBy: null },
-    data: { emailVerifyBy: grace },
-  });
-  if (legacy.count) console.log(`[auth] ${legacy.count} existing account(s) have until ${grace.toISOString()} to verify their email`);
-  await prisma.user.deleteMany({
-    where: {
-      emailVerifiedAt: null,
-      emailVerifyBy: NO_GRACE,
-      firebaseUid: null,
-      createdAt: { lt: new Date(Date.now() - 24 * 60 * 60 * 1000) },
-    },
-  });
+  const legacy = await emailVerificationRepo.updateManyUsers(grace);
+  if (legacy.count)
+    console.log(`[auth] ${legacy.count} existing account(s) have until ${grace.toISOString()} to verify their email`);
+  await emailVerificationRepo.deleteManyUsers();
   await emailVerification.expireOld();
 }

@@ -1,64 +1,54 @@
-import { CHILD_SAFETY, fileChildSafetyReport } from "../../safety/report";
-import { Request, Response } from "express";
-import { apiError } from "../../../utils/apiError";
-import { InteractionsService } from "../services/interactionsService";
-import { AuthenticatedRequest } from "../../../middleware/authenticate";
+import { CHILD_SAFETY, fileChildSafetyReport } from '../../safety/services/reportService';
+import { Request, Response } from 'express';
+import { apiError } from '../../../utils/apiError';
+import { InteractionsService } from '../services/interactionsService';
+import { AuthenticatedRequest } from '../../../middleware/authenticate';
 
 const interactionsService = new InteractionsService();
 
-export const voteOnPost = async (
-  req: AuthenticatedRequest,
-  res: Response,
-): Promise<void> => {
+export const voteOnPost = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const userId = req.user?.userId;
     if (!userId) {
       res.status(401).json({
         success: false,
-        error: "Unauthorized",
+        error: 'Unauthorized',
       });
       return;
     }
 
     const { postId, voteType } = req.body;
 
-    if (!postId || !voteType || !["upvote", "downvote"].includes(voteType)) {
+    if (!postId || !voteType || !['upvote', 'downvote'].includes(voteType)) {
       res.status(400).json({
         success: false,
-        error: "Post ID and valid vote type (upvote/downvote) are required",
+        error: 'Post ID and valid vote type (upvote/downvote) are required',
       });
       return;
     }
 
-    const result = await interactionsService.voteOnPost(
-      postId,
-      userId,
-      voteType,
-    );
+    const result = await interactionsService.voteOnPost(postId, userId, voteType);
 
     res.status(200).json({
       success: true,
-      message: "Vote recorded successfully",
+      message: 'Vote recorded successfully',
       data: result,
     });
   } catch (error: any) {
-    res.status(apiError(error, 500, "Failed to vote on post").status).json({
+    res.status(apiError(error, 500, 'Failed to vote on post').status).json({
       success: false,
-      error: apiError(error, 500, "Failed to vote on post").message,
+      error: apiError(error, 500, 'Failed to vote on post').message,
     });
   }
 };
 
-export const createComment = async (
-  req: AuthenticatedRequest,
-  res: Response,
-): Promise<void> => {
+export const createComment = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const userId = req.user?.userId;
     if (!userId) {
       res.status(401).json({
         success: false,
-        error: "Unauthorized",
+        error: 'Unauthorized',
       });
       return;
     }
@@ -68,7 +58,7 @@ export const createComment = async (
     if (!postId || !content) {
       res.status(400).json({
         success: false,
-        error: "Post ID and content are required",
+        error: 'Post ID and content are required',
       });
       return;
     }
@@ -76,7 +66,7 @@ export const createComment = async (
     if (content.length > 1000) {
       res.status(400).json({
         success: false,
-        error: "Comment content must be 1000 characters or less",
+        error: 'Comment content must be 1000 characters or less',
       });
       return;
     }
@@ -84,7 +74,7 @@ export const createComment = async (
     if (imageUrl && !altText) {
       res.status(400).json({
         success: false,
-        error: "Alt text is required when including an image",
+        error: 'Alt text is required when including an image',
       });
       return;
     }
@@ -100,24 +90,21 @@ export const createComment = async (
 
     res.status(201).json({
       success: true,
-      message: "Comment created successfully",
+      message: 'Comment created successfully',
       data: { comment: result },
     });
   } catch (error: any) {
-    res.status(apiError(error, 500, "Failed to create comment").status).json({
+    res.status(apiError(error, 500, 'Failed to create comment').status).json({
       success: false,
-      error: apiError(error, 500, "Failed to create comment").message,
+      error: apiError(error, 500, 'Failed to create comment').message,
     });
   }
 };
 
-export const getComments = async (
-  req: Request,
-  res: Response,
-): Promise<void> => {
+export const getComments = async (req: Request, res: Response): Promise<void> => {
   try {
     const { postId } = req.params;
-    const { cursor, limit = "25", sort = "new" } = req.query;
+    const { cursor, limit = '25', sort = 'new' } = req.query;
     const userId = (req as any).user?.userId;
 
     const limitNum = Math.min(parseInt(limit as string), 100);
@@ -135,23 +122,20 @@ export const getComments = async (
       data: result,
     });
   } catch (error: any) {
-    res.status(apiError(error, 500, "Failed to get comments").status).json({
+    res.status(apiError(error, 500, 'Failed to get comments').status).json({
       success: false,
-      error: apiError(error, 500, "Failed to get comments").message,
+      error: apiError(error, 500, 'Failed to get comments').message,
     });
   }
 };
 
-export const voteOnComment = async (
-  req: AuthenticatedRequest,
-  res: Response,
-): Promise<void> => {
+export const voteOnComment = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const userId = req.user?.userId;
     if (!userId) {
       res.status(401).json({
         success: false,
-        error: "Unauthorized",
+        error: 'Unauthorized',
       });
       return;
     }
@@ -159,43 +143,36 @@ export const voteOnComment = async (
     const { id: commentId } = req.params;
     const { voteType } = req.body;
 
-    if (!voteType || !["upvote", "downvote"].includes(voteType)) {
+    if (!voteType || !['upvote', 'downvote'].includes(voteType)) {
       res.status(400).json({
         success: false,
-        error: "Valid vote type (upvote/downvote) is required",
+        error: 'Valid vote type (upvote/downvote) is required',
       });
       return;
     }
 
-    const result = await interactionsService.voteOnComment(
-      commentId,
-      userId,
-      voteType,
-    );
+    const result = await interactionsService.voteOnComment(commentId, userId, voteType);
 
     res.status(200).json({
       success: true,
-      message: "Vote recorded successfully",
+      message: 'Vote recorded successfully',
       data: result,
     });
   } catch (error: any) {
-    res.status(apiError(error, 500, "Failed to vote on comment").status).json({
+    res.status(apiError(error, 500, 'Failed to vote on comment').status).json({
       success: false,
-      error: apiError(error, 500, "Failed to vote on comment").message,
+      error: apiError(error, 500, 'Failed to vote on comment').message,
     });
   }
 };
 
-export const savePost = async (
-  req: AuthenticatedRequest,
-  res: Response,
-): Promise<void> => {
+export const savePost = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const userId = req.user?.userId;
     if (!userId) {
       res.status(401).json({
         success: false,
-        error: "Unauthorized",
+        error: 'Unauthorized',
       });
       return;
     }
@@ -205,7 +182,7 @@ export const savePost = async (
     if (!postId) {
       res.status(400).json({
         success: false,
-        error: "Post ID is required",
+        error: 'Post ID is required',
       });
       return;
     }
@@ -214,34 +191,29 @@ export const savePost = async (
 
     res.status(200).json({
       success: true,
-      message: result.isSaved
-        ? "Post saved successfully"
-        : "Post unsaved successfully",
+      message: result.isSaved ? 'Post saved successfully' : 'Post unsaved successfully',
       data: { isSaved: result.isSaved },
     });
   } catch (error: any) {
-    res.status(apiError(error, 500, "Failed to save/unsave post").status).json({
+    res.status(apiError(error, 500, 'Failed to save/unsave post').status).json({
       success: false,
-      error: apiError(error, 500, "Failed to save/unsave post").message,
+      error: apiError(error, 500, 'Failed to save/unsave post').message,
     });
   }
 };
 
-export const getSavedPosts = async (
-  req: AuthenticatedRequest,
-  res: Response,
-): Promise<void> => {
+export const getSavedPosts = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const userId = req.user?.userId;
     if (!userId) {
       res.status(401).json({
         success: false,
-        error: "Unauthorized",
+        error: 'Unauthorized',
       });
       return;
     }
 
-    const { cursor, limit = "25", sort = "new" } = req.query;
+    const { cursor, limit = '25', sort = 'new' } = req.query;
 
     const limitNum = Math.min(parseInt(limit as string), 100);
 
@@ -257,23 +229,20 @@ export const getSavedPosts = async (
       data: result,
     });
   } catch (error: any) {
-    res.status(apiError(error, 500, "Failed to get saved posts").status).json({
+    res.status(apiError(error, 500, 'Failed to get saved posts').status).json({
       success: false,
-      error: apiError(error, 500, "Failed to get saved posts").message,
+      error: apiError(error, 500, 'Failed to get saved posts').message,
     });
   }
 };
 
-export const reportPost = async (
-  req: AuthenticatedRequest,
-  res: Response,
-): Promise<void> => {
+export const reportPost = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const userId = req.user?.userId;
     if (!userId) {
       res.status(401).json({
         success: false,
-        error: "Unauthorized",
+        error: 'Unauthorized',
       });
       return;
     }
@@ -283,7 +252,7 @@ export const reportPost = async (
     if (!postId || !reason) {
       res.status(400).json({
         success: false,
-        error: "Post ID and reason are required",
+        error: 'Post ID and reason are required',
       });
       return;
     }
@@ -291,46 +260,48 @@ export const reportPost = async (
     if (reason.length > 500) {
       res.status(400).json({
         success: false,
-        error: "Reason must be 500 characters or less",
+        error: 'Reason must be 500 characters or less',
       });
       return;
     }
 
     await interactionsService.reportPost(postId, userId, reason);
     if (CHILD_SAFETY.test(reason)) {
-      await fileChildSafetyReport({ reporterId: userId, targetType: "post", targetId: String(postId), details: reason });
+      await fileChildSafetyReport({
+        reporterId: userId,
+        targetType: 'post',
+        targetId: String(postId),
+        details: reason,
+      });
     }
 
     res.status(201).json({
       success: true,
-      message: "Post reported successfully",
+      message: 'Post reported successfully',
     });
   } catch (error: any) {
-    res.status(apiError(error, 500, "Failed to report post").status).json({
+    res.status(apiError(error, 500, 'Failed to report post').status).json({
       success: false,
-      error: apiError(error, 500, "Failed to report post").message,
+      error: apiError(error, 500, 'Failed to report post').message,
     });
   }
 };
 
-export const getNotifications = async (
-  req: AuthenticatedRequest,
-  res: Response,
-): Promise<void> => {
+export const getNotifications = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const userId = req.user?.userId;
     if (!userId) {
       res.status(401).json({
         success: false,
-        error: "Unauthorized",
+        error: 'Unauthorized',
       });
       return;
     }
 
-    const { cursor, limit = "25", unreadOnly = "false" } = req.query;
+    const { cursor, limit = '25', unreadOnly = 'false' } = req.query;
 
     const limitNum = Math.min(parseInt(limit as string), 100);
-    const unreadOnlyBool = unreadOnly === "true";
+    const unreadOnlyBool = unreadOnly === 'true';
 
     const result = await interactionsService.getNotifications({
       userId,
@@ -344,25 +315,20 @@ export const getNotifications = async (
       data: result,
     });
   } catch (error: any) {
-    res
-      .status(apiError(error, 500, "Failed to get notifications").status)
-      .json({
-        success: false,
-        error: apiError(error, 500, "Failed to get notifications").message,
-      });
+    res.status(apiError(error, 500, 'Failed to get notifications').status).json({
+      success: false,
+      error: apiError(error, 500, 'Failed to get notifications').message,
+    });
   }
 };
 
-export const markNotificationAsRead = async (
-  req: AuthenticatedRequest,
-  res: Response,
-): Promise<void> => {
+export const markNotificationAsRead = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const userId = req.user?.userId;
     if (!userId) {
       res.status(401).json({
         success: false,
-        error: "Unauthorized",
+        error: 'Unauthorized',
       });
       return;
     }
@@ -373,17 +339,12 @@ export const markNotificationAsRead = async (
 
     res.status(200).json({
       success: true,
-      message: "Notification marked as read",
+      message: 'Notification marked as read',
     });
   } catch (error: any) {
-    res
-      .status(
-        apiError(error, 500, "Failed to mark notification as read").status,
-      )
-      .json({
-        success: false,
-        error: apiError(error, 500, "Failed to mark notification as read")
-          .message,
-      });
+    res.status(apiError(error, 500, 'Failed to mark notification as read').status).json({
+      success: false,
+      error: apiError(error, 500, 'Failed to mark notification as read').message,
+    });
   }
 };

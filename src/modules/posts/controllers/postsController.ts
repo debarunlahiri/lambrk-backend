@@ -1,55 +1,42 @@
-import { Request, Response } from "express";
-import { apiError } from "../../../utils/apiError";
-import { PostsService } from "../services/postsService";
-import { AuthenticatedRequest } from "../../../middleware/authenticate";
+import { Request, Response } from 'express';
+import { apiError } from '../../../utils/apiError';
+import { PostsService } from '../services/postsService';
+import { AuthenticatedRequest } from '../../../middleware/authenticate';
 
 const postsService = new PostsService();
 
 /** A comma-separated field as a list: no #, spaces around, blanks or repeats. */
-const toList = (value: unknown, max: number): string[] => [
-  ...new Set(
-    String(value ?? "")
-      .split(",")
-      .map((word) => word.trim().replace(/^#+/, "").slice(0, 30))
-      .filter(Boolean),
-  ),
-].slice(0, max);
+const toList = (value: unknown, max: number): string[] =>
+  [
+    ...new Set(
+      String(value ?? '')
+        .split(',')
+        .map((word) => word.trim().replace(/^#+/, '').slice(0, 30))
+        .filter(Boolean),
+    ),
+  ].slice(0, max);
 
 export const getCategories = async (_req: Request, res: Response): Promise<void> => {
   try {
     res.status(200).json({ success: true, data: { categories: await postsService.getCategories() } });
   } catch (error: any) {
-    const failure = apiError(error, 500, "Failed to get categories");
+    const failure = apiError(error, 500, 'Failed to get categories');
     res.status(failure.status).json({ success: false, error: failure.message });
   }
 };
 
-export const createPost = async (
-  req: AuthenticatedRequest,
-  res: Response,
-): Promise<void> => {
+export const createPost = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const userId = req.user?.userId;
     if (!userId) {
       res.status(401).json({
         success: false,
-        error: "Unauthorized",
+        error: 'Unauthorized',
       });
       return;
     }
 
-    const {
-      caption,
-      altText,
-      communityId,
-      isLoopMix,
-      width,
-      height,
-      durationMs,
-      title,
-      categoryId,
-      tags,
-    } = req.body;
+    const { caption, altText, communityId, isLoopMix, width, height, durationMs, title, categoryId, tags } = req.body;
     const files = (req.files || {}) as {
       [field: string]: Express.Multer.File[];
     };
@@ -57,19 +44,18 @@ export const createPost = async (
     const videoFile = files.video?.[0];
 
     const hasFile = !!(imageFile || videoFile);
-    const words = String(caption ?? "").trim();
+    const words = String(caption ?? '').trim();
     if (!hasFile && !words) {
       res.status(400).json({
         success: false,
-        error:
-          "Write something or add a photo, GIF or video (allowed videos: MP4, MOV, WebM, 3GP up to 100 MB)",
+        error: 'Write something or add a photo, GIF or video (allowed videos: MP4, MOV, WebM, 3GP up to 100 MB)',
       });
       return;
     }
-    if (String(isLoopMix) === "true" && !videoFile) {
+    if (String(isLoopMix) === 'true' && !videoFile) {
       res.status(400).json({
         success: false,
-        error: "A LoopMix needs a video",
+        error: 'A LoopMix needs a video',
       });
       return;
     }
@@ -77,19 +63,18 @@ export const createPost = async (
     if (hasFile && !altText) {
       res.status(400).json({
         success: false,
-        error: "Alt text is required for accessibility",
+        error: 'Alt text is required for accessibility',
       });
       return;
     }
 
     const toInt = (v: unknown) => {
-      const n = parseInt(String(v ?? ""), 10);
+      const n = parseInt(String(v ?? ''), 10);
       return Number.isFinite(n) && n > 0 ? n : undefined;
     };
 
     // Extras only follow a first file.
-    const extras =
-      !hasFile || String(isLoopMix) === "true" ? [] : (files.extras ?? []);
+    const extras = !hasFile || String(isLoopMix) === 'true' ? [] : (files.extras ?? []);
 
     const result = await postsService.createPost({
       userId,
@@ -97,43 +82,38 @@ export const createPost = async (
       videoFile,
       extras,
       covers: files.covers ?? [],
-      isLoopMix: String(isLoopMix) === "true",
+      isLoopMix: String(isLoopMix) === 'true',
       width: toInt(width),
       height: toInt(height),
       durationMs: toInt(durationMs),
       caption: words || null,
-      title: String(title ?? "").trim().slice(0, 100) || null,
-      categoryId: String(categoryId ?? "") || null,
+      title:
+        String(title ?? '')
+          .trim()
+          .slice(0, 100) || null,
+      categoryId: String(categoryId ?? '') || null,
       tags: toList(tags, 15),
-      altText: hasFile ? altText : "",
+      altText: hasFile ? altText : '',
       // Community is optional: without one the post lives on the author's profile and in the feeds.
       communityId: communityId || null,
     });
 
     res.status(201).json({
       success: true,
-      message: "Post created successfully",
+      message: 'Post created successfully',
       data: { post: result },
     });
   } catch (error: any) {
-    res.status(apiError(error, 500, "Failed to create post").status).json({
+    res.status(apiError(error, 500, 'Failed to create post').status).json({
       success: false,
-      error: apiError(error, 500, "Failed to create post").message,
+      error: apiError(error, 500, 'Failed to create post').message,
     });
   }
 };
 
 export const getFeed = async (req: Request, res: Response): Promise<void> => {
   try {
-    const {
-      sort = "hot",
-      communityId,
-      authorId,
-      cursor,
-      limit = "25",
-      mediaType,
-      loopmix,
-    } = req.query;
+    const { sort = 'hot', communityId, authorId, cursor, limit = '25', mediaType, loopmix } = req.query;
     const userId = (req as any).user?.userId;
 
     const limitNum = Math.min(parseInt(limit as string), 100);
@@ -146,7 +126,7 @@ export const getFeed = async (req: Request, res: Response): Promise<void> => {
       limit: limitNum,
       userId,
       mediaType: mediaType as string | undefined,
-      loopMixOnly: loopmix === "true",
+      loopMixOnly: loopmix === 'true',
     });
 
     res.status(200).json({
@@ -154,17 +134,14 @@ export const getFeed = async (req: Request, res: Response): Promise<void> => {
       data: result,
     });
   } catch (error: any) {
-    res.status(apiError(error, 500, "Failed to get feed").status).json({
+    res.status(apiError(error, 500, 'Failed to get feed').status).json({
       success: false,
-      error: apiError(error, 500, "Failed to get feed").message,
+      error: apiError(error, 500, 'Failed to get feed').message,
     });
   }
 };
 
-export const getPostById = async (
-  req: Request,
-  res: Response,
-): Promise<void> => {
+export const getPostById = async (req: Request, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const userId = (req as any).user?.userId;
@@ -174,7 +151,7 @@ export const getPostById = async (
     if (!post) {
       res.status(404).json({
         success: false,
-        error: "Post not found",
+        error: 'Post not found',
       });
       return;
     }
@@ -184,17 +161,14 @@ export const getPostById = async (
       data: { post },
     });
   } catch (error: any) {
-    res.status(apiError(error, 500, "Failed to get post").status).json({
+    res.status(apiError(error, 500, 'Failed to get post').status).json({
       success: false,
-      error: apiError(error, 500, "Failed to get post").message,
+      error: apiError(error, 500, 'Failed to get post').message,
     });
   }
 };
 
-export const deletePost = async (
-  req: AuthenticatedRequest,
-  res: Response,
-): Promise<void> => {
+export const deletePost = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
     const { id } = req.params;
     const userId = req.user?.userId;
@@ -202,7 +176,7 @@ export const deletePost = async (
     if (!userId) {
       res.status(401).json({
         success: false,
-        error: "Unauthorized",
+        error: 'Unauthorized',
       });
       return;
     }
@@ -211,22 +185,19 @@ export const deletePost = async (
 
     res.status(200).json({
       success: true,
-      message: "Post deleted successfully",
+      message: 'Post deleted successfully',
     });
   } catch (error: any) {
-    res.status(apiError(error, 500, "Failed to delete post").status).json({
+    res.status(apiError(error, 500, 'Failed to delete post').status).json({
       success: false,
-      error: apiError(error, 500, "Failed to delete post").message,
+      error: apiError(error, 500, 'Failed to delete post').message,
     });
   }
 };
 
-export const getTrendingPosts = async (
-  req: Request,
-  res: Response,
-): Promise<void> => {
+export const getTrendingPosts = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { timeframe = "day", cursor, limit = "25" } = req.query;
+    const { timeframe = 'day', cursor, limit = '25' } = req.query;
     const userId = (req as any).user?.userId;
 
     const limitNum = Math.min(parseInt(limit as string), 100);
@@ -243,12 +214,10 @@ export const getTrendingPosts = async (
       data: result,
     });
   } catch (error: any) {
-    res
-      .status(apiError(error, 500, "Failed to get trending posts").status)
-      .json({
-        success: false,
-        error: apiError(error, 500, "Failed to get trending posts").message,
-      });
+    res.status(apiError(error, 500, 'Failed to get trending posts').status).json({
+      success: false,
+      error: apiError(error, 500, 'Failed to get trending posts').message,
+    });
   }
 };
 
@@ -257,13 +226,13 @@ export const recordWatch = async (req: AuthenticatedRequest, res: Response): Pro
     const watchedMs = Number(req.body?.watchedMs);
     const durationMs = Number(req.body?.durationMs) || undefined;
     if (!Number.isFinite(watchedMs) || watchedMs < 0 || (durationMs !== undefined && !(durationMs > 0))) {
-      res.status(400).json({ success: false, error: "That watch time is not valid" });
+      res.status(400).json({ success: false, error: 'That watch time is not valid' });
       return;
     }
     await postsService.recordWatch(req.params.id, req.user!.userId, watchedMs, durationMs);
     res.status(200).json({ success: true });
   } catch (error: any) {
-    const e = apiError(error, 500, "Failed to record the view");
+    const e = apiError(error, 500, 'Failed to record the view');
     res.status(e.status).json({ success: false, error: e.message });
   }
 };
@@ -273,7 +242,7 @@ export const markNotInterested = async (req: AuthenticatedRequest, res: Response
     await postsService.markNotInterested(req.params.id, req.user!.userId);
     res.status(200).json({ success: true });
   } catch (error: any) {
-    const e = apiError(error, 500, "Failed to save that");
+    const e = apiError(error, 500, 'Failed to save that');
     res.status(e.status).json({ success: false, error: e.message });
   }
 };

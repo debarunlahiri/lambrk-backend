@@ -1,6 +1,7 @@
 import './config/env';
 import express from 'express';
 import cors from 'cors';
+import multer from 'multer';
 import rateLimit from 'express-rate-limit';
 import sharp from 'sharp';
 import { prisma } from './config/prisma';
@@ -13,30 +14,32 @@ import postsRoutes from './modules/posts/routes/postsRoutes';
 import communitiesRoutes from './modules/communities/routes/communitiesRoutes';
 import interactionsRoutes from './modules/interactions/routes/interactionsRoutes';
 import mediaRoutes from './modules/media/routes/mediaRoutes';
-import storiesRoutes, { startStoryCleanup } from './modules/stories/storiesRoutes';
+import storiesRoutes from './modules/stories/routes/storiesRoutes';
+import { startStoryCleanup } from './modules/stories/services/storyCleanupService';
 import usersRoutes from './modules/users/routes/usersRoutes';
-import messagesRoutes from './modules/messages/messagesRoutes';
-import searchRoutes from './modules/search/searchRoutes';
-import placesRoutes from './modules/places/placesRoutes';
-import crashRoutes from './modules/crashes/crashRoutes';
-import e2eeRoutes from './modules/e2ee/e2eeRoutes';
-import linkRoutes from './modules/links/linkRoutes';
-import videoRoutes from './modules/videos/videoRoutes';
-import analyticsRoutes from './modules/analytics/analyticsRoutes';
-import appRoutes, { announceRelease } from './modules/app/appRoutes';
-import ageRoutes from './modules/safety/ageRoutes';
-import safetyRoutes from './modules/safety/safetyRoutes';
+import messagesRoutes from './modules/messages/routes/messagesRoutes';
+import searchRoutes from './modules/search/routes/searchRoutes';
+import placesRoutes from './modules/places/routes/placesRoutes';
+import crashRoutes from './modules/crashes/routes/crashRoutes';
+import e2eeRoutes from './modules/e2ee/routes/e2eeRoutes';
+import linkRoutes from './modules/links/routes/linkRoutes';
+import videoRoutes from './modules/videos/routes/videoRoutes';
+import analyticsRoutes from './modules/analytics/routes/analyticsRoutes';
+import appRoutes from './modules/app/routes/appRoutes';
+import { announceRelease } from './modules/app/services/releaseService';
+import ageRoutes from './modules/safety/routes/ageRoutes';
+import safetyRoutes from './modules/safety/routes/safetyRoutes';
 import { requireAge } from './middleware/requireAge';
 import { PostsService } from './modules/posts/services/postsService';
 import { backfillShortCodes } from './utils/shortCode';
 import { updateKarma } from './utils/karma';
 import { securityHeaders } from './middleware/securityHeaders';
-import { notificationRoutes, deviceRoutes } from './modules/notifications/routes';
-import adminRoutes from './modules/admin/routes';
-import { initAdmin } from './modules/admin/seed';
+import { notificationRoutes, deviceRoutes } from './modules/notifications/routes/notificationRoutes';
+import adminRoutes from './modules/admin/routes/adminRoutes';
+import { initAdmin } from './modules/admin/services/adminSeedService';
 import { attachSocket } from './realtime/socket';
-import summariesRoutes from './modules/ai/summaries';
-import { startEmbeddingBackfill } from './modules/ai/embeddings';
+import summariesRoutes from './modules/ai/routes/summaryRoutes';
+import { startEmbeddingBackfill } from './modules/ai/services/embeddingService';
 
 // Small-server tuning: libvips keeps a big operation cache and one worker thread per core by default.
 // One thread + no cache keeps image processing from spiking RAM/CPU on a 512 MB box.
@@ -49,7 +52,10 @@ const app = express();
 app.disable('x-powered-by');
 // Behind nginx / a load balancer, set TRUST_PROXY=1 so req.ip (used for rate limiting) is the real client IP.
 // A proxy on this machine is trusted by default: without that, everyone behind it would share one rate limit.
-app.set('trust proxy', process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY) || process.env.TRUST_PROXY : 'loopback');
+app.set(
+  'trust proxy',
+  process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY) || process.env.TRUST_PROXY : 'loopback',
+);
 app.use(securityHeaders);
 
 // Live request log in the console: "GET /api/posts/feed 200 12ms". Static /uploads is skipped (video range requests are noisy).
@@ -136,6 +142,11 @@ app.use((err: any, _req: express.Request, res: express.Response, _next: express.
     res.status(413).json({ success: false, error: 'File is too large' });
     return;
   }
+  // A wrong field name or too many files is the caller's mistake, not the server's.
+  if (err instanceof multer.MulterError) {
+    res.status(400).json({ success: false, error: err.message });
+    return;
+  }
   const e = apiError(err, 500, 'Internal server error');
   if (e.status >= 500) console.error('Error:', err);
   res.status(e.status).json({ success: false, error: e.message });
@@ -144,11 +155,14 @@ app.use((err: any, _req: express.Request, res: express.Response, _next: express.
 process.on('unhandledRejection', (e) => console.error('Unhandled rejection:', e));
 
 const server = app.listen(PORT, () => {
-  console.log(`Lambrk API running on http://localhost:${PORT}  (db: ${(process.env.DATABASE_URL || '').replace(/\/\/[^@]*@/, '//').split('?')[0]})`);
+  console.log(
+    `Lambrk API running on http://localhost:${PORT}  (db: ${(process.env.DATABASE_URL || '').replace(/\/\/[^@]*@/, '//').split('?')[0]})`,
+  );
   startStoryCleanup();
   backfillShortCodes().catch((e) => console.error('Short link codes failed:', e?.message || e));
   // The "Best" feed's order follows votes and comments.
-  const rankFeeds = () => new PostsService().updateHotScores().catch((e) => console.error('Feed ranking failed:', e?.message || e));
+  const rankFeeds = () =>
+    new PostsService().updateHotScores().catch((e) => console.error('Feed ranking failed:', e?.message || e));
   rankFeeds();
   setInterval(rankFeeds, 60_000).unref();
   const countKarma = () => updateKarma().catch((e) => console.error('Karma update failed:', e?.message || e));

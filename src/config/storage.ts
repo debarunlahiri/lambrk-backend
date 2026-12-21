@@ -12,7 +12,8 @@ export const ADMIN_UPLOAD_DIR = path.resolve(process.env.ADMIN_UPLOAD_DIR || pat
 /** Chat attachments are private too: served only to the conversation's members. */
 export const CHAT_UPLOAD_DIR = path.resolve(process.env.CHAT_UPLOAD_DIR || path.join(ROOT, 'chat-uploads'));
 
-for (const dir of ['images', 'thumbnails', 'videos', 'tmp']) fs.mkdirSync(path.join(UPLOAD_DIR, dir), { recursive: true });
+for (const dir of ['images', 'thumbnails', 'videos', 'tmp'])
+  fs.mkdirSync(path.join(UPLOAD_DIR, dir), { recursive: true });
 fs.mkdirSync(ADMIN_UPLOAD_DIR, { recursive: true });
 fs.mkdirSync(CHAT_UPLOAD_DIR, { recursive: true });
 

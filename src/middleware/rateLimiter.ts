@@ -32,18 +32,21 @@ const clientKey = (req: Request): string => {
   return `ip:${req.ip}`;
 };
 
-const tooMany = (message: string): RequestHandler => (req, res) => {
-  const resetTime: Date | undefined = (req as any).rateLimit?.resetTime;
-  const retryAfter = Math.max(1, Math.ceil(((resetTime?.getTime() ?? Date.now() + 60_000) - Date.now()) / 1000));
-  res.setHeader('Retry-After', String(retryAfter));
-  res.status(429).json({ success: false, error: { message, statusCode: 429, retryAfter } });
-};
+const tooMany =
+  (message: string): RequestHandler =>
+  (req, res) => {
+    const resetTime: Date | undefined = (req as any).rateLimit?.resetTime;
+    const retryAfter = Math.max(1, Math.ceil(((resetTime?.getTime() ?? Date.now() + 60_000) - Date.now()) / 1000));
+    res.setHeader('Retry-After', String(retryAfter));
+    res.status(429).json({ success: false, error: { message, statusCode: 429, retryAfter } });
+  };
 
 const uploadLimiter = rateLimit({
   windowMs: UPLOAD_WINDOW_MS,
   max: UPLOAD_LIMIT,
   keyGenerator: (req) => clientKey(req as Request),
-  handler: (req, res, next) => tooMany("You've uploaded a lot in a short time. Please try again a little later.")(req as Request, res, next),
+  handler: (req, res, next) =>
+    tooMany("You've uploaded a lot in a short time. Please try again a little later.")(req as Request, res, next),
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -52,7 +55,8 @@ const authLimiter = rateLimit({
   windowMs: AUTH_WINDOW_MS,
   max: AUTH_FAILED_LIMIT,
   skipSuccessfulRequests: true,
-  handler: (req, res, next) => tooMany('Too many failed sign-in attempts. Please try again in a few minutes.')(req as Request, res, next),
+  handler: (req, res, next) =>
+    tooMany('Too many failed sign-in attempts. Please try again in a few minutes.')(req as Request, res, next),
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -62,7 +66,8 @@ export const placesLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: Number(process.env.PLACES_LIMIT) || 60,
   keyGenerator: (req) => clientKey(req as Request),
-  handler: (req, res, next) => tooMany('Too many location searches. Please try again in a minute.')(req as Request, res, next),
+  handler: (req, res, next) =>
+    tooMany('Too many location searches. Please try again in a minute.')(req as Request, res, next),
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -84,11 +89,22 @@ const slowDown = "You're going a bit fast. Please wait a moment and try again.";
 const userFlood = limiter(60_000, Number(process.env.PER_MINUTE_USER) || 600, slowDown);
 const ipFlood = limiter(60_000, Number(process.env.PER_MINUTE_IP) || 900, slowDown, false);
 const writeLimit = limiter(60_000, Number(process.env.WRITE_LIMIT) || 120, slowDown);
-const signUpLimit = limiter(24 * HOUR, Number(process.env.SIGNUPS_PER_DAY) || 10, 'Too many new accounts from this network today. Please try again tomorrow.', false);
-const codeLimit = limiter(HOUR, Number(process.env.CODES_PER_HOUR) || 20, 'Too many codes requested. Please try again later.', false);
+const signUpLimit = limiter(
+  24 * HOUR,
+  Number(process.env.SIGNUPS_PER_DAY) || 10,
+  'Too many new accounts from this network today. Please try again tomorrow.',
+  false,
+);
+const codeLimit = limiter(
+  HOUR,
+  Number(process.env.CODES_PER_HOUR) || 20,
+  'Too many codes requested. Please try again later.',
+  false,
+);
 
 const isUpload = (req: Request) =>
-  req.method === 'POST' && (req.path === '/api/posts' || req.path === '/api/posts/' || req.path.startsWith('/api/media/upload'));
+  req.method === 'POST' &&
+  (req.path === '/api/posts' || req.path === '/api/posts/' || req.path.startsWith('/api/media/upload'));
 
 const isSignIn = (req: Request) =>
   req.method === 'POST' && ['/api/auth/login', '/api/auth/recover', '/api/auth/google'].includes(req.path);
@@ -97,7 +113,13 @@ const isSignUp = (req: Request) => req.method === 'POST' && req.path === '/api/a
 
 const isCode = (req: Request) =>
   req.method === 'POST' &&
-  ['/api/auth/resend-code', '/api/auth/add-email', '/api/auth/email/request-code', '/api/auth/verify-email', '/api/auth/email/verify'].includes(req.path);
+  [
+    '/api/auth/resend-code',
+    '/api/auth/add-email',
+    '/api/auth/email/request-code',
+    '/api/auth/verify-email',
+    '/api/auth/email/verify',
+  ].includes(req.path);
 
 /** Runs the limits that apply to a request, one after another; the first to object answers. */
 export const rateLimiting: RequestHandler = (req, res, next) => {

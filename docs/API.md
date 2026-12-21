@@ -33,7 +33,7 @@ Source: `src/modules/auth/routes/authRoutes.ts`
 
 ## /api/age
 
-Source: `src/modules/safety/ageRoutes.ts`
+Source: `src/modules/safety/routes/ageRoutes.ts`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
@@ -42,7 +42,7 @@ Source: `src/modules/safety/ageRoutes.ts`
 
 ## /api/safety
 
-Source: `src/modules/safety/safetyRoutes.ts`
+Source: `src/modules/safety/routes/safetyRoutes.ts`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
@@ -66,7 +66,7 @@ Source: `src/modules/posts/routes/postsRoutes.ts`
 
 ## /api/videos
 
-Source: `src/modules/videos/videoRoutes.ts`
+Source: `src/modules/videos/routes/videoRoutes.ts`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
@@ -78,7 +78,7 @@ Source: `src/modules/videos/videoRoutes.ts`
 
 ## /api/links
 
-Source: `src/modules/links/linkRoutes.ts`
+Source: `src/modules/links/routes/linkRoutes.ts`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
@@ -132,7 +132,7 @@ Source: `src/modules/users/routes/usersRoutes.ts`
 
 ## /api/stories
 
-Source: `src/modules/stories/storiesRoutes.ts`
+Source: `src/modules/stories/routes/storiesRoutes.ts`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
@@ -145,7 +145,7 @@ Source: `src/modules/stories/storiesRoutes.ts`
 
 ## /api/conversations
 
-Source: `src/modules/messages/messagesRoutes.ts`
+Source: `src/modules/messages/routes/`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
@@ -198,7 +198,7 @@ Source: `src/modules/messages/messagesRoutes.ts`
 
 ## /api/search
 
-Source: `src/modules/search/searchRoutes.ts`
+Source: `src/modules/search/routes/searchRoutes.ts`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
@@ -206,7 +206,7 @@ Source: `src/modules/search/searchRoutes.ts`
 
 ## /api/ai
 
-Source: `src/modules/ai/summaries.ts`
+Source: `src/modules/ai/routes/summaryRoutes.ts`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
@@ -214,7 +214,7 @@ Source: `src/modules/ai/summaries.ts`
 
 ## /api/places
 
-Source: `src/modules/places/placesRoutes.ts`
+Source: `src/modules/places/routes/placesRoutes.ts`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
@@ -222,7 +222,7 @@ Source: `src/modules/places/placesRoutes.ts`
 
 ## /api/crashes
 
-Source: `src/modules/crashes/crashRoutes.ts`
+Source: `src/modules/crashes/routes/crashRoutes.ts`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
@@ -230,7 +230,7 @@ Source: `src/modules/crashes/crashRoutes.ts`
 
 ## /api/e2ee
 
-Source: `src/modules/e2ee/e2eeRoutes.ts`
+Source: `src/modules/e2ee/routes/e2eeRoutes.ts`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
@@ -241,7 +241,7 @@ Source: `src/modules/e2ee/e2eeRoutes.ts`
 
 ## /api/notifications
 
-Source: `src/modules/notifications/routes.ts`
+Source: `src/modules/notifications/routes/notificationRoutes.ts`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
@@ -253,7 +253,7 @@ Source: `src/modules/notifications/routes.ts`
 
 ## /api/devices
 
-Source: `src/modules/notifications/routes.ts`
+Source: `src/modules/notifications/routes/notificationRoutes.ts`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
@@ -278,7 +278,7 @@ Source: `src/modules/interactions/routes/interactionsRoutes.ts`
 
 ## /api/admin
 
-Source: `src/modules/admin/routes.ts`
+Source: `src/modules/admin/routes/adminRoutes.ts`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |

@@ -15,8 +15,8 @@ How Lambrk encrypts chats, what it protects, and where it stops. Code is the sou
 | Cryptography (no Android dependencies) | app `core/crypto/E2eeCrypto.kt` |
 | Keys on the phone, sealing and opening | app `core/crypto/E2eeManager.kt` |
 | Attachment decryption | app `core/crypto/E2eeFiles.kt`, `PreparedFile.kt` |
-| Public keys, backups, per-chat switch | backend `src/modules/e2ee/e2eeRoutes.ts` |
-| What the server accepts in an encrypted chat | backend `src/utils/e2ee.ts`, `src/modules/messages/messagesRoutes.ts` |
+| Public keys, backups, per-chat switch | backend `src/modules/e2ee/controllers/e2eeController.ts` |
+| What the server accepts in an encrypted chat | backend `src/utils/e2ee.ts`, `src/modules/messages/` (mainly `controllers/`) |
 
 ## 2. Primitives
 

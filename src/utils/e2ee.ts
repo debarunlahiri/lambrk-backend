@@ -1,7 +1,7 @@
-import { prisma } from "../config/prisma";
+import * as e2eeRepo from '../repositories/e2eeRepository';
 
 /** An end-to-end encrypted message body. The server stores it and hands it on; only members' phones can read it. */
-export const ENCRYPTED_PREFIX = "e2ee1:";
+export const ENCRYPTED_PREFIX = 'e2ee1:';
 
 /** Room for the text, plus one wrapped key for each of a group's members. */
 export const MAX_ENCRYPTED_LENGTH = 30_000;
@@ -14,8 +14,6 @@ export const isEncrypted = (content?: string | null): boolean => !!content && co
  */
 export async function encryptedNow(conversation: { id: string; encrypted: boolean }): Promise<boolean> {
   if (!conversation.encrypted) return false;
-  const without = await prisma.conversationMember.count({
-    where: { conversationId: conversation.id, user: { chatKey: null } },
-  });
+  const without = await e2eeRepo.countConversationMembers(conversation.id);
   return without === 0;
 }

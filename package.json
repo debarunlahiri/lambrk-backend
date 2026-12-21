@@ -8,6 +8,8 @@
     "dev": "ts-node-dev --respawn --transpile-only --ignore-watch node_modules --ignore-watch dist --ignore-watch uploads --ignore-watch admin-uploads --watch src src/index.ts",
     "build": "prisma generate && tsc",
     "typecheck": "tsc --noEmit",
+    "format": "npx --yes prettier@3.10.1 --write \"src/**/*.ts\" \"scripts/**/*.js\"",
+    "format:check": "npx --yes prettier@3.10.1 --check \"src/**/*.ts\" \"scripts/**/*.js\"",
     "prestart": "node scripts/sync-db.js",
     "start": "node --max-old-space-size=256 dist/index.js",
     "db:push": "node scripts/sync-db.js --force",
