@@ -9,45 +9,11 @@ export function findAdmin(email: string) {
   return prisma.admin.findUnique({ where: { email } });
 }
 
-export function listAdminFiles(
-  where:
-    | {
-        OR: (
-          | { originalName: { contains: string; mode: 'insensitive' }; description?: undefined }
-          | { description: { contains: string; mode: 'insensitive' }; originalName?: undefined }
-        )[];
-      }
-    | { OR?: undefined },
-  limit: number,
-  offset: number,
-) {
-  return prisma.adminFile.findMany({ where, orderBy: { createdAt: 'desc' }, take: limit, skip: offset });
-}
-
-export function countAdminFiles(
-  where:
-    | {
-        OR: (
-          | { originalName: { contains: string; mode: 'insensitive' }; description?: undefined }
-          | { description: { contains: string; mode: 'insensitive' }; originalName?: undefined }
-        )[];
-      }
-    | { OR?: undefined },
-) {
-  return prisma.adminFile.count({ where });
-}
-
-export function aggregateAdminFiles(
-  where:
-    | {
-        OR: (
-          | { originalName: { contains: string; mode: 'insensitive' }; description?: undefined }
-          | { description: { contains: string; mode: 'insensitive' }; originalName?: undefined }
-        )[];
-      }
-    | { OR?: undefined },
-) {
-  return prisma.adminFile.aggregate({ where, _sum: { size: true } });
+/** The names and notes of admin uploads, which are stored under made-up file names. */
+export function listAdminFileRecords() {
+  return prisma.adminFile.findMany({
+    select: { id: true, storedName: true, originalName: true, mimeType: true, description: true },
+  });
 }
 
 export function createAdminFile(data: Prisma.AdminFileCreateArgs['data']) {
@@ -60,12 +26,20 @@ export function deleteAdminFile(fId: string) {
   return prisma.adminFile.delete({ where: { id: fId } });
 }
 
-export function listModerationFlags(where: any) {
-  return prisma.moderationFlag.findMany({
-    where,
-    // The serious ones first, then the newest.
-    orderBy: [{ severity: 'asc' }, { createdAt: 'desc' }],
-    take: 400,
+/** Just enough of every match to put them in order; the page asked for is then read in full. */
+export function listModerationFlagKeys(where: Prisma.ModerationFlagWhereInput, orderBy: any[]) {
+  return prisma.moderationFlag.findMany({ where, orderBy, select: { id: true, severity: true } });
+}
+
+export function listModerationFlagsById(ids: string[]) {
+  return prisma.moderationFlag.findMany({ where: { id: { in: ids } } });
+}
+
+export function findUserIdsByUsername(username: string) {
+  return prisma.user.findMany({
+    where: { username: { contains: username, mode: 'insensitive' } },
+    select: { id: true },
+    take: 500,
   });
 }
 
@@ -80,7 +54,7 @@ export function countModerationFlagsForListModerationCases() {
 export function listUsers(ids: string[]) {
   return prisma.user.findMany({
     where: { id: { in: ids } },
-    select: { id: true, username: true, displayName: true },
+    select: { id: true, username: true, displayName: true, avatarUrl: true },
   });
 }
 

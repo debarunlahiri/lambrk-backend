@@ -1,4 +1,7 @@
 import * as adminRepo from '../repositories/adminRepository';
+import { contains, dayRange, numberRange, orderOf, text, ticked } from '../listQuery';
+import { listServerFiles } from '../services/serverFilesService';
+import { sendAnnouncement } from '../../app/services/announcementService';
 import { NextFunction } from 'express';
 import { ADMIN_UPLOAD_DIR } from '../../../config/storage';
 import multer from 'multer';
@@ -69,6 +72,11 @@ const toFlag = (f: any, authors: Map<string, any>) => ({
   reviewedAt: f.reviewedAt,
 });
 
+// POST /api/admin/announcements
+export const announce = h(async (req: AdminRequest, res: Response) => {
+  res.json({ success: true, data: await sendAnnouncement(req.body) });
+});
+
 // POST /api/admin/login
 export const login = h(async (req, res: Response) => {
   const email = String(req.body?.email || '')
@@ -99,28 +107,11 @@ export const getCurrentAdmin = (req: AdminRequest, res: Response) => {
   res.json({ success: true, data: { id: req.admin!.adminId, email: req.admin!.email } });
 };
 
-// GET /api/admin/files?limit=&offset=&q=
+// GET /api/admin/files?q=&name=&folder=&type=&sizeMin=&sizeMax=&dateFrom=&sort=&dir=&limit=&offset=   size in KB
 export const listFiles = h(async (req, res: Response) => {
   const limit = Math.min(Math.max(parseInt(String(req.query.limit || '50'), 10) || 50, 1), 200);
   const offset = Math.max(parseInt(String(req.query.offset || '0'), 10) || 0, 0);
-  const q = String(req.query.q || '').trim();
-  const where = q
-    ? {
-        OR: [
-          { originalName: { contains: q, mode: 'insensitive' as const } },
-          { description: { contains: q, mode: 'insensitive' as const } },
-        ],
-      }
-    : {};
-  const [files, total, sum] = await Promise.all([
-    adminRepo.listAdminFiles(where, limit, offset),
-    adminRepo.countAdminFiles(where),
-    adminRepo.aggregateAdminFiles(where),
-  ]);
-  res.json({
-    success: true,
-    data: { files: files.map(toFile), total, totalSize: Number(sum._sum.size ?? 0) },
-  });
+  res.json({ success: true, data: await listServerFiles(req.query, limit, offset) });
 });
 
 // POST /api/admin/files  (multipart: file, description?)
@@ -194,29 +185,50 @@ export const deleteFile = h(async (req, res: Response) => {
   res.json({ success: true, message: 'File deleted' });
 });
 
-// GET /api/admin/moderation?status=open|dismissed|removed|all&type=&limit=&offset=
+const SEVERITY: Record<string, number> = { high: 0, medium: 1, low: 2 };
+
+// GET /api/admin/moderation?status=&type=&severity=&categories=&source=&reason=&author=&dateFrom=&sort=&dir=
 export const listModerationCases = h(async (req, res: Response) => {
   const limit = Math.min(Math.max(parseInt(String(req.query.limit || '50'), 10) || 50, 1), 200);
   const offset = Math.max(parseInt(String(req.query.offset || '0'), 10) || 0, 0);
-  const status = String(req.query.status || 'open');
-  const type = String(req.query.type || '');
-  const where: any = {};
-  if (status !== 'all') where.status = status;
-  if (type) where.targetType = type;
-  const [rows, total, open] = await Promise.all([
-    adminRepo.listModerationFlags(where),
-    adminRepo.countModerationFlags(where),
+  const { query } = req;
+  const statuses = ticked(query.status);
+  const types = ticked(query.type);
+  const severities = ticked(query.severity);
+  const categories = ticked(query.categories);
+  const source = text(query.source);
+  const reason = text(query.reason);
+  const author = text(query.author).replace(/^@/, '');
+  const created = dayRange(query, 'date');
+  const where: any = {
+    ...(statuses ? { status: { in: statuses } } : {}),
+    ...(types ? { targetType: { in: types } } : {}),
+    ...(severities ? { severity: { in: severities } } : {}),
+    ...(categories ? { categories: { hasSome: categories } } : {}),
+    ...(source ? { source: contains(source) } : {}),
+    ...(reason ? { OR: [{ reason: contains(reason) }, { excerpt: contains(reason) }] } : {}),
+    ...(author ? { userId: { in: (await adminRepo.findUserIdsByUsername(author)).map((u) => u.id) } } : {}),
+    ...(created ? { createdAt: created } : {}),
+  };
+  // Severity is a word, so its order is worked out here; the other columns are sorted by the database.
+  const bySeverity = !['type', 'source', 'status', 'date'].includes(text(query.sort));
+  const sorts = { type: 'targetType', source: 'source', status: 'status', date: 'createdAt' };
+  const newestFirst = [{ createdAt: 'desc' }, { id: 'asc' }];
+  const [keys, open] = await Promise.all([
+    adminRepo.listModerationFlagKeys(where, bySeverity ? newestFirst : orderOf(query, sorts, 'date')),
     adminRepo.countModerationFlagsForListModerationCases(),
   ]);
-  const weight: Record<string, number> = { high: 0, medium: 1, low: 2 };
-  rows.sort(
-    (a, b) => (weight[a.severity] ?? 3) - (weight[b.severity] ?? 3) || b.createdAt.getTime() - a.createdAt.getTime(),
-  );
-  const page = rows.slice(offset, offset + limit);
-  const ids = [...new Set(page.map((f) => f.userId).filter(Boolean) as string[])];
-  const users = await adminRepo.listUsers(ids);
-  const authors = new Map(users.map((u) => [u.id, u]));
-  res.json({ success: true, data: { flags: page.map((f) => toFlag(f, authors)), total, open } });
+  if (bySeverity) {
+    // Most serious first unless the least serious was asked for.
+    const direction = query.sort === 'severity' && query.dir === 'asc' ? -1 : 1;
+    keys.sort((a, b) => direction * ((SEVERITY[a.severity] ?? 3) - (SEVERITY[b.severity] ?? 3)));
+  }
+  const ids = keys.slice(offset, offset + limit).map((k) => k.id);
+  const found = new Map((await adminRepo.listModerationFlagsById(ids)).map((f) => [f.id, f]));
+  const page = ids.map((id) => found.get(id)).filter((f): f is NonNullable<typeof f> => !!f);
+  const userIds = [...new Set(page.map((f) => f.userId).filter(Boolean) as string[])];
+  const authors = new Map((await adminRepo.listUsers(userIds)).map((u) => [u.id, u]));
+  res.json({ success: true, data: { flags: page.map((f) => toFlag(f, authors)), total: keys.length, open } });
 });
 
 // POST /api/admin/moderation/:id  { action: "dismiss" | "remove" | "reopen" }

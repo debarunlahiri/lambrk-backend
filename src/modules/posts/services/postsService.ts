@@ -12,6 +12,7 @@ import sharp from 'sharp';
 import { v4 as uuidv4 } from 'uuid';
 import { saveUpload, moveUpload } from '../../../config/storage';
 import { forYouPage } from './loopMixRanking';
+import { countVideoView } from '../../views/services/viewService';
 
 interface CreatePostData {
   userId: string;
@@ -321,6 +322,7 @@ export class PostsService {
     const before = await postsRepo.findReelView(key);
 
     await postsRepo.upsertReelView(key, userId, postId, completion, before?.completion);
+    await countVideoView(userId, post, watchedMs, length);
   }
 
   async markNotInterested(postId: string, userId: string) {

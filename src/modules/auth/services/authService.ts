@@ -198,7 +198,14 @@ export class AuthService {
    * is entered. Registering again with the same email before verifying simply resumes the same pending account.
    */
   async registerWithEmail(
-    input: { username: string; email: string; password: string; displayName?: string; dateOfBirth: Date },
+    input: {
+      username: string;
+      email: string;
+      password: string;
+      displayName?: string;
+      dateOfBirth: Date;
+      gender?: string;
+    },
     ctx: RequestContext,
   ) {
     const username = input.username.trim();
@@ -229,6 +236,7 @@ export class AuthService {
           password: hashed,
           dateOfBirth: input.dateOfBirth,
           dateOfBirthSetAt: new Date(),
+          gender: input.gender ?? null,
         })
       : await authRepo.createUserForRegisterWithEmail(select, {
           username,
@@ -237,6 +245,7 @@ export class AuthService {
           password: hashed,
           dateOfBirth: input.dateOfBirth,
           dateOfBirthSetAt: new Date(),
+          gender: input.gender,
           emailVerifyBy: NO_GRACE,
           karma: 0,
         });

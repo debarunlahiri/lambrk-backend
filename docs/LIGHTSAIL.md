@@ -56,7 +56,7 @@ Set these values in the backend's production `.env`:
 
 ```env
 CORS_ORIGIN=https://lambrk.com,https://www.lambrk.com
-ADMIN_CORS_ORIGIN=https://lambrk.com,https://www.lambrk.com,https://admin.lambrk.com
+# The admin account and its allowed web addresses are in the database: run `npm run admin:set` once.
 FRONTEND_URL=https://www.lambrk.com
 TRUST_PROXY=1
 ```

@@ -22,4 +22,7 @@ coverage/
 
 /admin-uploads/
 /chat-uploads/
+/safety-uploads/
 /uploads/
+
+.test-build

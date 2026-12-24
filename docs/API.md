@@ -48,6 +48,11 @@ Source: `src/modules/safety/routes/safetyRoutes.ts`
 | --- | --- | --- | --- |
 | POST | `/api/safety/report` | Optional |  |
 
+`POST /api/safety/report` takes JSON `{ details, about }`, or `multipart/form-data` with the same fields and up to
+5 `files` (25 MB each: images, video, audio, PDF and office documents; not archives). Attachments are private,
+never appear on the admin Files page, and can only be downloaded by an admin from the report
+(`GET /api/admin/reports/safety/files/:id`).
+
 ## /api/posts
 
 Source: `src/modules/posts/routes/postsRoutes.ts`
@@ -235,7 +240,10 @@ Source: `src/modules/e2ee/routes/e2eeRoutes.ts`
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
 | GET | `/api/e2ee/keys/me` | Yes |  |
-| PUT | `/api/e2ee/keys/me` | Yes | Sets or replaces my key. A null backup removes the copy kept here. |
+| GET | `/api/e2ee/keys/me/reset` | Yes | How replacing my key is confirmed: by emailed code or by password. |
+| POST | `/api/e2ee/keys/me/reset` | Yes | Emails the code. |
+| POST | `/api/e2ee/keys/me/reset/verify` | Yes | Checks `code` or `password` and returns a `token` good for 10 minutes. |
+| PUT | `/api/e2ee/keys/me` | Yes | Sets or replaces my key. A null backup removes the copy kept here. Replacing a key needs `resetToken`. |
 | GET | `/api/e2ee/conversations/:id` | Yes |  |
 | POST | `/api/e2ee/conversations/:id` | Yes | Turns encryption on or off for a chat. On needs every member to have a key. |
 
@@ -278,19 +286,64 @@ Source: `src/modules/interactions/routes/interactionsRoutes.ts`
 
 ## /api/admin
 
+See [ADMIN.md](ADMIN.md). List routes take `sort`, `dir`, `limit` and `offset`; ticked choices are comma separated; an absent filter means everything.
+
 Source: `src/modules/admin/routes/adminRoutes.ts`
 
 | Method | Path | Auth | Notes |
 | --- | --- | --- | --- |
 | POST | `/api/admin/login` |  |  |
 | GET | `/api/admin/me` | Admin |  |
-| GET | `/api/admin/files` | Admin |  |
+| GET | `/api/admin/overview` | Admin | Counts, the review queue and 14 days of sign-ups. |
+| GET | `/api/admin/users` | Admin | Accounts: `q`; column filters `user`, `email`, `emailState`, `status`, `postsMin`/`Max`, `commentsMin`/`Max`, `karmaMin`/`Max`, `gender`, `joinedFrom`/`To`, `seenFrom`/`To`; `sort`, `dir`, `limit`, `offset`. |
+| POST | `/api/admin/users/:id/ban` | Admin | `banned`, `reason`. Banning ends sessions and pushes. |
+| GET | `/api/admin/users/:id` | Admin | Profile, counts and devices. No secrets; age instead of date of birth. |
+| GET | `/api/admin/users/:id/activity/:kind` | Admin | `posts`, `comments`, `reports`, `flags`, `security` or `crashes`, by `limit` and `offset`. |
+| POST | `/api/admin/users/:id/signout` | Admin | Ends every session and stops pushes. |
+| POST | `/api/admin/users/:id/remove/:kind/:itemId` | Admin | Removes one of the account's `posts` or `comments`. |
+| GET | `/api/admin/reports/:kind` | Admin | `posts`, `chats` or `safety` reports. Filters `status`, `reporter`, `reported`, `reason`, `type`, `details`, `dateFrom`/`To`. |
+| POST | `/api/admin/reports/:kind/:id` | Admin | `status`, and `removePost` for a post report. |
+| GET | `/api/admin/crashes` | Admin | App crashes. `q`; filters `kind` (`fatal`, `handled`), `error`, `user`, `device`, `android`, `version`, `screen`, `dateFrom`/`To`. |
+| GET | `/api/admin/settings` | Admin | Admin email and allowed web addresses. |
+| POST | `/api/admin/settings/account` | Admin | `currentPassword`, `email`, optional `newPassword`. |
+| POST | `/api/admin/settings/origins` | Admin | `allowedOrigins`. The address in use must stay. |
+| POST | `/api/admin/announcements` | Admin | Pushes maintenance or other news to every install. Body: `type` (`maintenance` or `announcement`), `title`, `body`, optional `announcementId` to replace an earlier one. |
+| GET | `/api/admin/files` | Admin | Every stored file. `q`; filters `name`, `folder` (`media`, `chat`, `admin`), `type`, `sizeMin`/`Max` (KB), `dateFrom`/`To`. |
 | POST | `/api/admin/files` | Admin |  |
 | GET | `/api/admin/files/:id` | Admin |  |
 | GET | `/api/admin/files/:id/download` | Admin |  |
 | DELETE | `/api/admin/files/:id` | Admin |  |
-| GET | `/api/admin/moderation` | Admin |  |
+| GET | `/api/admin/moderation` | Admin | Filters `status`, `type`, `severity`, `categories`, `source`, `reason`, `author`, `dateFrom`/`To`. |
 | POST | `/api/admin/moderation/:id` | Admin |  |
+
+## API keys (outside apps)
+
+Send a key as `X-API-Key`. A keyed request may only call an API that an admin has marked external and that
+the key lists; it is never signed in as a person. All are reads except Notifications. Each key is limited to 60 requests a minute
+(`API_KEY_PER_MINUTE`). Call from a server: browsers on other sites are refused by CORS.
+
+| API | Endpoints |
+|---|---|
+| Posts | `/api/posts/feed`, `/trending`, `/categories`, `/:id` |
+| Comments | `/api/comments/:postId` |
+| Communities | `/api/communities`, `/:name` |
+| Profiles | `/api/users/:username` |
+| Search | `/api/search` |
+| Notifications | `POST /api/external/announcements` `{ type, title, body, announcementId? }` |
+
+Notifications pushes to every install, so it needs a key, is limited to 5 sends an hour per key
+(`API_ANNOUNCEMENTS_PER_HOUR`), and each send is logged with the key's name. Treat such a key like a password.
+
+Everything starts internal. "Internal" refuses keys; it does not hide what Lambrk's own app and website can
+already read without signing in.
+
+**AI agents, n8n, Dify.** `GET /api/external/openapi.json` describes the external APIs (no key needed to read
+it). In Dify, add a custom tool from that URL with API key authentication in the `X-API-Key` header. In n8n, use
+an HTTP Request node with a Header Auth credential named `X-API-Key`. The tool must be able to reach the server,
+so a `localhost` address only works for tools on the same machine.
+
+Admin: `GET /api/admin/api-keys`, `POST /api/admin/api-keys` `{ name, scopes, expiresInDays }` (returns the
+key once), `POST /api/admin/api-keys/:id/revoke`, `POST /api/admin/apis/:id` `{ external }`.
 
 ## Other
 
@@ -314,10 +367,25 @@ Source: `src/modules/admin/routes/adminRoutes.ts`
 
 | Method | Path | Auth | What |
 |---|---|---|---|
-| POST | `/api/analytics/views` | Yes | `{ country, views: [{ postId, source }] }`, up to 50: posts that were on screen. One view per person per post per half hour; your own don't count. |
+| POST | `/api/analytics/views` | Yes | `{ country, views: [{ postId, source }] }`, up to 50: posts that were on screen. See [how views are counted](#how-views-are-counted). |
 | GET | `/api/analytics` | Yes | Totals for my posts: views, viewers, daily series, audience, and each post. |
 | GET | `/api/analytics/posts/:id` | Yes | The same for one of my posts. |
 | GET, PUT | `/api/analytics/about` | Yes | My optional `gender` (WOMAN, MAN, NONBINARY) and `region`, used only in creators' totals. |
+
+### How views are counted
+
+One rule for every screen, so the same watch is never counted twice:
+
+| What | Counts when | Reported by |
+|---|---|---|
+| Video (video page, mini player) | 10 seconds watched, or half of a video shorter than 20 seconds | `PUT /api/videos/:id/progress` |
+| LoopMix clip | the same (a photo clip is 5 seconds long) | `POST /api/posts/:id/watch`, or `progress` when opened as a video |
+| Text or photo post | it was on screen | `POST /api/analytics/views` |
+
+- At most one view per person per post every 30 minutes, shared by all the screens above. Requests arriving together still count once.
+- Your own views and signed-out visitors don't count.
+- `progress` answers with `viewCount` when that report added a view, so the screen can show it at once.
+- After first deploying this rule run `node scripts/backfill-loopmix-views.js` once: it gives older LoopMix clips a total.
 
 Age, gender, country and region are returned only when at least 5 people have watched, and groups under 3 are folded into "OTHER". Who watched is never returned.
 

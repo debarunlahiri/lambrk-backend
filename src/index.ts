@@ -36,8 +36,11 @@ import { updateKarma } from './utils/karma';
 import { securityHeaders } from './middleware/securityHeaders';
 import { notificationRoutes, deviceRoutes } from './modules/notifications/routes/notificationRoutes';
 import adminRoutes from './modules/admin/routes/adminRoutes';
-import { initAdmin } from './modules/admin/services/adminSeedService';
+import { checkAdmin } from './modules/admin/services/adminSeedService';
+import { allowedAdminOrigins } from './modules/admin/services/settingsService';
 import { attachSocket } from './realtime/socket';
+import { apiKeyGate } from './modules/apikeys/middleware/apiKeyGate';
+import externalRoutes from './modules/apikeys/routes/externalRoutes';
 import summariesRoutes from './modules/ai/routes/summaryRoutes';
 import { startEmbeddingBackfill } from './modules/ai/services/embeddingService';
 
@@ -72,17 +75,22 @@ if (process.env.LOG_REQUESTS !== 'false') {
 }
 
 // ---- Admin: its own CORS origins and body parsing, mounted before the public middleware ----
-const adminOrigins = (process.env.ADMIN_CORS_ORIGIN || 'http://localhost:3000').split(',').map((s) => s.trim());
 app.use(
   '/api/admin',
-  cors({ origin: adminOrigins, credentials: true, exposedHeaders: ['Content-Disposition'] }),
+  // The allowed addresses are kept in the database, so they are looked up as requests come.
+  cors((_req, done) => {
+    allowedAdminOrigins()
+      .then((origin) => done(null, { origin, credentials: true, exposedHeaders: ['Content-Disposition'] }))
+      .catch(done);
+  }),
   express.json(),
   rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 10,
     standardHeaders: true,
     legacyHeaders: false,
-    skip: (req) => req.path !== '/login',
+    // Everywhere a password is checked.
+    skip: (req) => !['/login', '/settings/account'].includes(req.path),
     message: { success: false, error: 'Too many login attempts, please try again later' },
   }),
   adminRoutes,
@@ -96,6 +104,8 @@ const publicOrigins = (process.env.CORS_ORIGIN || 'http://localhost:3000')
 app.use(cors({ origin: publicOrigins, credentials: true }));
 // Before the body is read, so a flood costs as little as possible.
 app.use(rateLimiting);
+// Outside apps, which send an API key, are held to what has been opened to them.
+app.use(apiKeyGate);
 app.use(express.json({ limit: '200kb' }));
 app.use(express.urlencoded({ extended: false, limit: '50kb', parameterLimit: 100 }));
 
@@ -122,6 +132,8 @@ app.use('/api/search', searchRoutes);
 app.use('/api/ai', summariesRoutes);
 app.use('/api/places', placesRoutes);
 app.use('/api/crashes', crashRoutes);
+// Only reachable with an API key.
+app.use('/api/external', externalRoutes);
 app.use('/api/e2ee', e2eeRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/devices', deviceRoutes);
@@ -172,7 +184,7 @@ const server = app.listen(PORT, () => {
   setInterval(() => prepareEmailVerification().catch(() => {}), 6 * 60 * 60 * 1000).unref();
   startEmbeddingBackfill();
   announceRelease().catch((e) => console.error('Update push failed:', e?.message || e));
-  initAdmin().catch((e) => console.error('Admin account setup failed:', e));
+  checkAdmin().catch((e) => console.error('Admin account check failed:', e));
 });
 attachSocket(server);
 // Slow mobile connections uploading up to 100 MB videos need more than Node's 5-minute default.

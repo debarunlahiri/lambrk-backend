@@ -57,9 +57,7 @@ export function transactionForSaveProgress(
   userId: string,
   postId: string,
   added: number,
-  counts: boolean,
   data: {
-    viewedAt?: Date | undefined;
     positionMs: number;
     durationMs: number;
     sittingMs: number;
@@ -69,24 +67,19 @@ export function transactionForSaveProgress(
   postUserId: string,
   now: number,
 ) {
+  const day = new Date(new Date(now).toISOString().slice(0, 10));
   return prisma.$transaction([
     prisma.videoWatch.upsert({
       where: key,
-      create: { userId, postId: postId, watchedMs: added, views: counts ? 1 : 0, ...data },
-      update: { watchedMs: { increment: added }, views: { increment: counts ? 1 : 0 }, ...data },
+      create: { userId, postId, watchedMs: added, ...data },
+      update: { watchedMs: { increment: added }, ...data },
     }),
-    ...(counts ? [prisma.post.update({ where: { id: postId }, data: { viewCount: { increment: 1 } } })] : []),
-    ...(postUserId !== userId && (added > 0 || counts)
+    ...(postUserId !== userId && added > 0
       ? [
           prisma.videoDaily.upsert({
-            where: { postId_day: { postId: postId, day: new Date(new Date(now).toISOString().slice(0, 10)) } },
-            create: {
-              postId: postId,
-              day: new Date(new Date(now).toISOString().slice(0, 10)),
-              views: counts ? 1 : 0,
-              watchMs: added,
-            },
-            update: { views: { increment: counts ? 1 : 0 }, watchMs: { increment: added } },
+            where: { postId_day: { postId, day } },
+            create: { postId, day, watchMs: added },
+            update: { watchMs: { increment: added } },
           }),
         ]
       : []),

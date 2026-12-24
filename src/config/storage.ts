@@ -12,10 +12,14 @@ export const ADMIN_UPLOAD_DIR = path.resolve(process.env.ADMIN_UPLOAD_DIR || pat
 /** Chat attachments are private too: served only to the conversation's members. */
 export const CHAT_UPLOAD_DIR = path.resolve(process.env.CHAT_UPLOAD_DIR || path.join(ROOT, 'chat-uploads'));
 
+/** Files sent with child safety reports: private, and opened only by an admin who asks for one. */
+export const SAFETY_UPLOAD_DIR = path.resolve(process.env.SAFETY_UPLOAD_DIR || path.join(ROOT, 'safety-uploads'));
+
 for (const dir of ['images', 'thumbnails', 'videos', 'tmp'])
   fs.mkdirSync(path.join(UPLOAD_DIR, dir), { recursive: true });
 fs.mkdirSync(ADMIN_UPLOAD_DIR, { recursive: true });
 fs.mkdirSync(CHAT_UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(SAFETY_UPLOAD_DIR, { recursive: true });
 
 // Leftovers from a crashed upload.
 for (const f of fs.readdirSync(TMP_DIR)) fs.rm(path.join(TMP_DIR, f), { force: true }, () => {});

@@ -4,12 +4,8 @@ import { apiError } from '../../../utils/apiError';
 
 import { feedFilter } from '../../../utils/privacy';
 import { dailySeries, retention } from '../services/seriesService';
+import { countVideoView, VIEW_GAP_MS } from '../../views/services/viewService';
 import { relatedness } from '../services/relatednessService';
-
-/** A view counts after this much watching (or half of a shorter video), once per person per half hour. */
-const VIEW_AFTER_MS = 10_000;
-
-const VIEW_GAP_MS = 30 * 60 * 1000;
 
 /** The app reports every few seconds; anything claiming more than this at once is not believed. */
 const MAX_REPORT_MS = 60_000;
@@ -86,11 +82,6 @@ export const saveProgress = handle(async (req) => {
   const added = ms(req.body?.watchedMs, Math.min(MAX_REPORT_MS, elapsed * 2 + 5_000));
   // A sitting starts again after a long enough break.
   const sitting = before && elapsed < VIEW_GAP_MS ? before.sittingMs + added : added;
-  const needed = durationMs ? Math.min(VIEW_AFTER_MS, durationMs / 2) : VIEW_AFTER_MS;
-  const counts =
-    post.userId !== userId &&
-    sitting >= needed &&
-    (!before?.viewedAt || now - before.viewedAt.getTime() >= VIEW_GAP_MS);
   // Finished videos start from the beginning next time.
   const finished = durationMs > 0 && positionMs >= durationMs * 0.95;
   const data = {
@@ -99,10 +90,11 @@ export const saveProgress = handle(async (req) => {
     sittingMs: sitting,
     completed: finished || !!before?.completed,
     maxPositionMs: Math.max(positionMs, before?.maxPositionMs ?? 0),
-    ...(counts ? { viewedAt: new Date(now) } : {}),
   };
-  await videoRepo.transactionForSaveProgress(key, userId, post.id, added, counts, data, post.userId, now);
-  return { positionMs: data.positionMs };
+  await videoRepo.transactionForSaveProgress(key, userId, post.id, added, data, post.userId, now);
+  const viewCount = await countVideoView(userId, post, sitting, durationMs);
+  // The total is sent only when this report added to it, so the screen can show it straight away.
+  return { positionMs: data.positionMs, ...(viewCount === null ? {} : { viewCount }) };
 });
 
 /** For the person who posted it: how the video is doing. */

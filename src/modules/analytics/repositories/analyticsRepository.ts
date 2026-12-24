@@ -75,24 +75,6 @@ export function listPostsForRecordViews(wanted: Map<string, string>, userId: str
   });
 }
 
-export function findPostView(key: { postId_userId: { postId: string; userId: string } }) {
-  return prisma.postView.findUnique({ where: key });
-}
-
-export function upsertPostView(
-  key: { postId_userId: { postId: string; userId: string } },
-  postId: string,
-  userId: string,
-  wanted: Map<string, string>,
-  now: Date,
-) {
-  return prisma.postView.upsert({
-    where: key,
-    create: { postId: postId, userId, source: wanted.get(postId)!, viewedAt: now },
-    update: { views: { increment: 1 }, viewedAt: now },
-  });
-}
-
 export function upsertPostDaily(postId: string, day: Date) {
   return prisma.postDaily.upsert({
     where: { postId_day: { postId: postId, day } },

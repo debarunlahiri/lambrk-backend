@@ -7,9 +7,9 @@
     "predev": "node scripts/sync-db.js",
     "dev": "ts-node-dev --respawn --transpile-only --ignore-watch node_modules --ignore-watch dist --ignore-watch uploads --ignore-watch admin-uploads --watch src src/index.ts",
     "build": "prisma generate && tsc",
-    "typecheck": "tsc --noEmit",
-    "format": "npx --yes prettier@3.10.1 --write \"src/**/*.ts\" \"scripts/**/*.js\"",
-    "format:check": "npx --yes prettier@3.10.1 --check \"src/**/*.ts\" \"scripts/**/*.js\"",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "format": "npx --yes prettier@3.10.1 --write \"src/**/*.ts\" \"test/**/*.ts\" \"scripts/**/*.js\"",
+    "format:check": "npx --yes prettier@3.10.1 --check \"src/**/*.ts\" \"test/**/*.ts\" \"scripts/**/*.js\"",
     "prestart": "node scripts/sync-db.js",
     "start": "node --max-old-space-size=256 dist/index.js",
     "db:push": "node scripts/sync-db.js --force",
@@ -17,10 +17,14 @@
     "prisma:studio": "prisma studio",
     "check-tables": "node scripts/check-tables.js",
     "check-lambrk": "node scripts/check-lambrk-db.js",
+    "admin:set": "node scripts/set-admin.js",
     "setup-db": "./scripts/setup-lambrk-db.sh",
     "migrate-db": "./scripts/merge-into-single-db.sh",
     "run": "./run.sh",
-    "stop": "./stop.sh"
+    "stop": "./stop.sh",
+    "test": "npm run test:build && node --test .test-build/test/unit/*.test.js",
+    "test:integration": "npm run test:build && node --test .test-build/test/integration/*.test.js",
+    "test:build": "rm -rf .test-build && tsc -p tsconfig.test.json --noEmit false --outDir .test-build"
   },
   "keywords": [
     "social-network",

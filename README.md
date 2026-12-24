@@ -28,7 +28,7 @@ One Node.js (Express, TypeScript) process and one PostgreSQL database (`lambrk`)
 | `SMTP_*`, `MAIL_*` | Verification email (empty `SMTP_HOST` logs emails instead) |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Optional AI features |
 | `GOOGLE_PLACES_API_KEY` | Place suggestions |
-| `ADMIN_*` | Admin account and origins |
+| `ADMIN_*` | Optional admin limits; the account itself is in the database ([docs/ADMIN.md](docs/ADMIN.md)) |
 | `CORS_ORIGIN`, `FRONTEND_URL`, `TRUST_PROXY` | Web client and proxy |
 
 Keep `.env` and service account JSON files out of version control.
@@ -47,6 +47,10 @@ Keep `.env` and service account JSON files out of version control.
 | `docs/` | Current docs; `docs/archive/` holds old notes |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for what belongs in each layer.
+
+## Tests
+
+`npm test` for the unit tests; the API tests are described in [docs/CICD.md](docs/CICD.md#tests).
 
 ## Code style
 

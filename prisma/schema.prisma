@@ -361,6 +361,30 @@ model RefreshToken {
   @@map("refresh_tokens")
 }
 
+/// Settings changed from the admin, such as the web addresses it may be used from.
+model AppSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("app_settings")
+}
+
+/// A key for an outside app. Only its hash is kept.
+model ApiKey {
+  id         String    @id @default(uuid())
+  name       String
+  prefix     String
+  keyHash    String    @unique @map("key_hash")
+  scopes     String[]
+  createdAt  DateTime  @default(now()) @map("created_at")
+  expiresAt  DateTime? @map("expires_at")
+  lastUsedAt DateTime? @map("last_used_at")
+  revokedAt  DateTime? @map("revoked_at")
+
+  @@map("api_keys")
+}
+
 model Admin {
   id           String      @id @default(uuid()) @db.Uuid
   email        String      @unique @db.VarChar(255)
@@ -704,7 +728,7 @@ model EmailOtp {
   userId         String    @map("user_id")
   /// Address the code was sent to (lowercase). For ADD_EMAIL / CHANGE_EMAIL this becomes the user's email once verified.
   email          String
-  /// SIGNUP | LOGIN | RESEND | ADD_EMAIL | CHANGE_EMAIL
+  /// SIGNUP | LOGIN | RESEND | ADD_EMAIL | CHANGE_EMAIL | CHAT_PIN_RESET
   purpose        String
   codeHash       String    @map("code_hash")
   codeLength     Int       @default(6) @map("code_length")
@@ -923,8 +947,25 @@ model SafetyReport {
   createdAt      DateTime  @default(now()) @map("created_at")
   reviewedAt     DateTime? @map("reviewed_at")
 
+  attachments SafetyAttachment[]
+
   @@index([status, createdAt])
   @@map("safety_reports")
+}
+
+/// A file sent with a child safety report. Stored under a made-up name, outside every public folder.
+model SafetyAttachment {
+  id           String       @id @default(uuid())
+  reportId     String       @map("report_id")
+  originalName String       @map("original_name")
+  storedName   String       @unique @map("stored_name")
+  mimeType     String       @map("mime_type")
+  size         Int
+  createdAt    DateTime     @default(now()) @map("created_at")
+  report       SafetyReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId])
+  @@map("safety_attachments")
 }
 
 /// One person's history with one video: where they stopped, and how much of it they watched.

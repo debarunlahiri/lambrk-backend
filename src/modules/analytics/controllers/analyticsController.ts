@@ -1,3 +1,4 @@
+import { countPostView, dayOf } from '../../views/services/viewService';
 import * as analyticsRepo from '../repositories/analyticsRepository';
 import { AuthenticatedRequest } from '../../../middleware/authenticate';
 import { apiError } from '../../../utils/apiError';
@@ -6,7 +7,6 @@ import { dailySeries } from '../../videos/services/seriesService';
 import { Viewer, audienceOf, SOURCES, GENDERS } from '../services/summaryService';
 
 /** The same person seeing a post again counts as another view only after this long. */
-const VIEW_GAP_MS = 30 * 60 * 1000;
 
 const MAX_BATCH = 50;
 
@@ -39,16 +39,12 @@ async function report(ownerId: string, where: Record<string, unknown>) {
     if (day) day.views += row.views;
   }
 
-  const sum = (rows: { postId: string; views: number }[]) => {
-    const by = new Map<string, number>();
-    for (const row of rows) by.set(row.postId, (by.get(row.postId) ?? 0) + row.views);
-    return by;
-  };
-  const impressions = sum(seen);
-  const reelViews = sum(reels);
+  const impressions = new Map<string, number>();
+  for (const row of seen) impressions.set(row.postId, (impressions.get(row.postId) ?? 0) + row.views);
   const items = posts.map((p) => {
     const kind = p.isLoopMix ? 'LOOPMIX' : p.videoUrl ? 'VIDEO' : 'POST';
-    const views = kind === 'VIDEO' ? p.viewCount : Math.max(impressions.get(p.id) ?? 0, reelViews.get(p.id) ?? 0);
+    // Anything that plays counts watched views; a text or photo post counts being seen.
+    const views = kind === 'POST' ? (impressions.get(p.id) ?? 0) : p.viewCount;
     return {
       id: p.id,
       kind,
@@ -110,18 +106,12 @@ export const recordViews = handle(async (req) => {
   if (!wanted.size) return { counted: 0 };
   const posts = await analyticsRepo.listPostsForRecordViews(wanted, userId);
   const now = new Date();
-  const day = new Date(now.toISOString().slice(0, 10));
   let counted = 0;
   for (const post of posts) {
-    const key = { postId_userId: { postId: post.id, userId } };
-    const before = await analyticsRepo.findPostView(key);
-    if (before && now.getTime() - before.viewedAt.getTime() < VIEW_GAP_MS) continue;
+    if (!(await countPostView(userId, post.id, wanted.get(post.id)!, now))) continue;
     counted++;
-    await analyticsRepo.upsertPostView(key, post.id, userId, wanted, now);
-    // Ordinary videos already have their days counted from real watching.
-    if (!post.videoUrl || post.isLoopMix) {
-      await analyticsRepo.upsertPostDaily(post.id, day);
-    }
+    // Videos and LoopMix clips have their days counted from real watching.
+    if (!post.videoUrl && !post.isLoopMix) await analyticsRepo.upsertPostDaily(post.id, dayOf(now));
   }
   return { counted };
 });

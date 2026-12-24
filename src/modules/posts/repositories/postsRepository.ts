@@ -152,7 +152,7 @@ export function listPostsForGetForYou(ids: string[], userId: string | undefined,
 export function findFirstPost(postId: string) {
   return prisma.post.findFirst({
     where: { id: postId, isDeleted: false, isLoopMix: true },
-    select: { durationMs: true },
+    select: { id: true, userId: true, durationMs: true },
   });
 }
 

@@ -12,6 +12,7 @@ export interface SafetyReportInput {
   details: string;
   /** Messages the reporter's phone opened and chose to send, for encrypted chats. */
   evidence?: string | null;
+  attachments?: { originalName: string; storedName: string; mimeType: string; size: number }[];
 }
 
 /**
@@ -26,6 +27,7 @@ export async function fileChildSafetyReport(input: SafetyReportInput) {
     reportedUserId: input.reportedUserId ?? null,
     details: input.details.slice(0, 2000),
     evidence: input.evidence?.slice(0, 8000) ?? null,
+    ...(input.attachments?.length ? { attachments: { create: input.attachments } } : {}),
   });
   console.warn(`URGENT: child safety report ${report.id} (${report.targetType}) needs review`);
   screen({

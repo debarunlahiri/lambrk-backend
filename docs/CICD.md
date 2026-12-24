@@ -2,8 +2,8 @@
 
 `.github/workflows/ci-cd.yml` runs on every pull request and push to `main`.
 
-1. **Build and smoke test**: install, typecheck, build, apply the Prisma schema to an empty PostgreSQL,
-   start the API and check `/health`.
+1. **Test and build**: install, check formatting, typecheck, run the unit tests and the API tests against
+   PostgreSQL, build, apply the Prisma schema to an empty database, start the API and check `/health`.
 2. **Deploy** (pushes to `main` only): send the built `dist/` to the server over SSH, where
    `scripts/deploy.sh` moves the checkout to that commit, installs dependencies if they changed, backs up
    the database and syncs the schema if it changed, restarts the PM2 app and checks `/health`. If any step
@@ -12,6 +12,20 @@
 A schema change that would lose data is refused. Apply such a change by hand. A rollback keeps new columns.
 
 To undo a release, revert the commit on `main`. Re-running an old workflow does not move the server back.
+
+## Tests
+
+```bash
+npm test
+```
+
+The API tests empty the database they are given, so it must have `test` in its name. It is created if missing:
+
+```bash
+TEST_DATABASE_URL="postgresql://$(whoami)@localhost:5432/lambrk_test?schema=public" npm run test:integration
+```
+
+Both need Node 22 or newer. Email and push notifications are switched off while they run.
 
 ## One-time setup
 

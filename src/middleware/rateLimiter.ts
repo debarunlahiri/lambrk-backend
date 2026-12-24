@@ -107,7 +107,9 @@ const isUpload = (req: Request) =>
   (req.path === '/api/posts' || req.path === '/api/posts/' || req.path.startsWith('/api/media/upload'));
 
 const isSignIn = (req: Request) =>
-  req.method === 'POST' && ['/api/auth/login', '/api/auth/recover', '/api/auth/google'].includes(req.path);
+  (req.method === 'POST' && ['/api/auth/login', '/api/auth/recover', '/api/auth/google'].includes(req.path)) ||
+  // Confirming a chat PIN reset takes a password or code, so guesses are limited like sign-ins.
+  (req.method === 'POST' && req.path === '/api/e2ee/keys/me/reset/verify');
 
 const isSignUp = (req: Request) => req.method === 'POST' && req.path === '/api/auth/register';
 
@@ -119,6 +121,7 @@ const isCode = (req: Request) =>
     '/api/auth/email/request-code',
     '/api/auth/verify-email',
     '/api/auth/email/verify',
+    '/api/e2ee/keys/me/reset',
   ].includes(req.path);
 
 /** Runs the limits that apply to a request, one after another; the first to object answers. */

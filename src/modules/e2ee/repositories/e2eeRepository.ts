@@ -34,9 +34,25 @@ export function findFirstConversation(conversationId: string, userId: string) {
         select: {
           userId: true,
           isAdmin: true,
+          joinedAt: true,
+          clearedAt: true,
           user: { select: { username: true, displayName: true, chatKey: { select: { publicKey: true } } } },
         },
       },
+    },
+  });
+}
+
+export function findUserForKeyReset(userId: string) {
+  return prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      username: true,
+      displayName: true,
+      email: true,
+      emailVerifiedAt: true,
+      firebaseUid: true,
+      password: true,
     },
   });
 }
@@ -98,4 +114,13 @@ export function transactionForSaveConversationKeys(
       },
     }),
   ]);
+}
+
+export function listKeyReplacements(userIds: string[], since: Date) {
+  return prisma.encryptionEvent.findMany({
+    where: { userId: { in: userIds }, type: 'KEY_REPLACED', createdAt: { gte: since } },
+    orderBy: { createdAt: 'desc' },
+    take: 50,
+    select: { id: true, userId: true, createdAt: true },
+  });
 }

@@ -1,4 +1,5 @@
 import { isThrowawayEmail } from '../../../utils/throwawayEmail';
+import { GENDERS } from '../../analytics/services/summaryService';
 import { isAdult, MINIMUM_AGE, parseBirthDate } from '../../../utils/age';
 import { Request, Response } from 'express';
 import { apiError } from '../../../utils/apiError';
@@ -24,7 +25,7 @@ const fail = (res: Response, error: any, status: number, fallback: string) => {
  */
 export const registerAccount = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { username, email, password, displayName, dateOfBirth } = req.body;
+    const { username, email, password, displayName, dateOfBirth, gender } = req.body;
 
     // Checked first, so nothing about a child is stored.
     const birth = parseBirthDate(dateOfBirth);
@@ -68,7 +69,8 @@ export const registerAccount = async (req: Request, res: Response): Promise<void
     }
 
     const data = await authService.registerWithEmail(
-      { username, email, password, displayName, dateOfBirth: birth },
+      // Optional: anything that isn't one of the choices counts as not saying.
+      { username, email, password, displayName, dateOfBirth: birth, gender: GENDERS.find((g) => g === gender) },
       contextOf(req),
     );
 

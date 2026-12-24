@@ -4,7 +4,10 @@ dist
 uploads
 admin-uploads
 chat-uploads
+safety-uploads
 .git
 *.log
 *-firebase-adminsdk-*.json
 serviceAccountKey.json
+
+.test-build

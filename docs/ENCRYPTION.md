@@ -8,7 +8,7 @@ How Lambrk encrypts chats, what it protects, and where it stops. Code is the sou
 - Android only. The website cannot read or send encrypted messages.
 - Each account has one P-256 key pair, created on the phone. Each message has its own AES-256-GCM key.
 - The server stores and forwards ciphertext. It never receives a private key in the clear or a PIN.
-- There is **no forward secrecy**, and senders are **not cryptographically verified** (see section 10).
+- There is **no forward secrecy**, and senders are checked only against keys the server handed out (see section 10).
 
 | Where | Code |
 | --- | --- |
@@ -25,16 +25,18 @@ How Lambrk encrypts chats, what it protects, and where it stops. Code is the sou
 | Identity key | ECDH on NIST P-256 (`secp256r1`) |
 | Message and file encryption | AES-256-GCM, 96-bit random IV, 128-bit tag |
 | Key derivation | HKDF with HMAC-SHA256, one output block, all-zero salt |
-| PIN backup | PBKDF2-HMAC-SHA256, 310,000 rounds, 128-bit random salt, then AES-256-GCM |
+| PIN backup | PBKDF2-HMAC-SHA256, 600,000 rounds (backups made earlier keep their 310,000), 128-bit random salt, then AES-256-GCM |
 | Security code | SHA-256 |
 
 ## 3. Keys
 
-**Creation.** When an account signs in and has no key anywhere, the app makes one quietly and publishes the public half. If the account already has a key from another phone, the app does not replace it; the person chooses in Chat info, because a new key cuts the old phone off.
+**Creation.** When an account signs in and has no key anywhere, the app makes one quietly and publishes the public half. If the account already has a key from another phone, the app does not replace it; the person enters their Chat PIN, because a new key cuts the old phone off.
 
 **Storage on the phone.** The private key is encrypted with an AES key held in the Android Keystore and kept in app preferences. A copy restored from a phone backup cannot be opened, because the Keystore key does not travel.
 
-**PIN backup (optional).** The private key is locked with a PIN of at least 6 characters and stored on the server. Restoring needs the PIN. Removing the backup deletes the server copy.
+**Chat PIN (optional).** One PIN per account covers every chat. The private key is locked with it (at least 6 characters, not a repeated character or a straight run; checked by the app) and stored on the server. It is created, entered, changed and removed on the Chat PIN screen, reached from Messages or Settings → Privacy (and from a chat's encryption screen when this phone needs the PIN). Removing it deletes the server copy.
+
+**Starting again.** A person who has lost the PIN can replace the key, in two steps. First they prove it is them: a six-digit code emailed to their verified address, or the account password where there is no verified email (a Google account without one can't). The server answers with a pass that lasts 10 minutes and is tied to the key being replaced. Then they choose the new PIN, and the app uploads the new key with that pass. Messages sealed to the old key can't be opened with the new one.
 
 **Loss.** Without the phone and without a backup, encrypted messages cannot be recovered by anyone.
 
@@ -107,7 +109,7 @@ Who is in each chat, who sent each message and when, the general message type, c
 
 ## 10. Known limitations
 
-1. **Sender keys are not checked.** A recipient derives the wrapping key from the `from` key inside the message and does not compare it with the key known for that member. A malicious or compromised server, which knows all public keys, could forge a message that appears to come from a member. Fix: reject or flag a message whose `from` differs from the keys the phone has recorded for that sender.
+1. **Sender checks trust the server's key list.** A message whose `from` is not a key the phone has seen for that member is shown as "Sender couldn't be verified". The keys themselves come from the server (next item). Messages sealed with a member's earlier key are also flagged on a new phone. Chat list previews and notifications carry no flag.
 2. **Keys come from the server.** A server could publish its own key for a member. The app follows key changes automatically and shows a notice; only comparing security codes in person detects a substitution.
 3. **No forward secrecy.** Messages use long-term keys. If a private key leaks, every message sealed to or from it can be opened.
 4. **One phone per account.** There is no multi-device protocol.
@@ -121,6 +123,8 @@ This design has not had an independent security audit.
 ## 11. Security code
 
 Both public keys are sorted, joined with `|` and hashed with SHA-256. Six groups of five digits are taken from the digest. Both phones show the same number for the same pair of keys.
+
+The chat also shows a notice between its messages at the time a member's key was replaced ("Your security code with … changed", or "Your security code changed" for your own). It covers the time both were in the chat, and is not a message: it has no unread count, preview or notification.
 
 ## 12. Features in encrypted chats
 
@@ -137,8 +141,11 @@ All require a signed-in user.
 | Method and path | Purpose |
 | --- | --- |
 | `GET /api/e2ee/keys/me` | My public key and PIN backup |
-| `PUT /api/e2ee/keys/me` | Set or replace my key: `publicKey`, `backup` (or null), `device`, `osVersion`, `appVersion` |
-| `GET /api/e2ee/conversations/:id` | `encrypted` (in force), `wanted` (switch), members and public keys |
+| `GET /api/e2ee/keys/me/reset` | How replacing my key is confirmed: `method` (`email` or `password`), masked `email` |
+| `POST /api/e2ee/keys/me/reset` | Emails the code |
+| `POST /api/e2ee/keys/me/reset/verify` | Checks `code` or `password`; returns a `token` good for 10 minutes |
+| `PUT /api/e2ee/keys/me` | Set or replace my key: `publicKey`, `backup` (or null), `device`, `osVersion`, `appVersion`; replacing a key also needs `resetToken` |
+| `GET /api/e2ee/conversations/:id` | `encrypted` (in force), `wanted` (switch), members and public keys, and `keyChanges` (`userId`, `at`) |
 | `POST /api/e2ee/conversations/:id` | `enabled` true or false. Off in a group needs an admin |
 
 Key and encryption changes are recorded in the `encryption_events` table.

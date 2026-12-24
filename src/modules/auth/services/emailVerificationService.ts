@@ -108,7 +108,7 @@ export class EmailVerificationService {
     );
 
     // The first try runs now, so a wrong SMTP setting shows up in this request's log; retries run in the background.
-    this.deliver(otp.id, email, code, userName).catch(() => {});
+    this.deliver(otp.id, email, code, userName, purpose).catch(() => {});
     return {
       email: maskEmail(email),
       expiresAt: otp.expiresAt.toISOString(),
@@ -117,8 +117,15 @@ export class EmailVerificationService {
   }
 
   /** Sends the email, and on failure tries again later with growing gaps (30s, 1m, 2m ... up to 1h). */
-  private async deliver(otpId: string, email: string, code: string, name?: string | null, attempt = 1): Promise<void> {
-    const mail = verificationEmail(code, OTP_TTL_MS / 60_000, name);
+  private async deliver(
+    otpId: string,
+    email: string,
+    code: string,
+    name: string | null | undefined,
+    purpose: OtpPurpose,
+    attempt = 1,
+  ): Promise<void> {
+    const mail = verificationEmail(code, OTP_TTL_MS / 60_000, name, purpose);
     try {
       const sent = await sendMail(email, mail.subject, mail.text, mail.html);
       await emailVerificationRepo.updateEmailOtp(otpId, attempt, sent.messageId, sent.delivered);
@@ -130,7 +137,7 @@ export class EmailVerificationService {
       await emailVerificationRepo.updateEmailOtpForDeliver(otpId, giveUp, attempt, e?.message, e).catch(() => {});
       if (!giveUp) {
         const delay = Math.min(30_000 * 2 ** (attempt - 1), 3_600_000);
-        setTimeout(() => this.deliver(otpId, email, code, name, attempt + 1).catch(() => {}), delay).unref();
+        setTimeout(() => this.deliver(otpId, email, code, name, purpose, attempt + 1).catch(() => {}), delay).unref();
       }
     }
   }
@@ -139,9 +146,11 @@ export class EmailVerificationService {
    * Checks [code] against the user's live code. On success marks the account's email verified (and adopts the
    * address the code went to). Throws 400 with `attemptsLeft` on a wrong code, 429 once locked.
    */
-  async verify(userId: string, code: string, ctx: RequestContext) {
+  async verify(userId: string, code: string, ctx: RequestContext, purpose?: OtpPurpose) {
     const otp = await emailVerificationRepo.findFirstEmailOtpForVerify(userId);
-    if (!otp) throw fail(400, 'There is no code waiting. Ask for a new one.', { code: 'NO_OTP' });
+    // Where [purpose] is given, a code sent for something else (to a new address, say) doesn't count.
+    if (!otp || (purpose && otp.purpose !== purpose))
+      throw fail(400, 'There is no code waiting. Ask for a new one.', { code: 'NO_OTP' });
 
     const log = (success: boolean, reason: string) =>
       emailVerificationRepo.createEmailOtpAttempt(otp.id, success, reason, ctx.ip, ctx.userAgent);
